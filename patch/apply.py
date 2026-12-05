@@ -391,3 +391,140 @@ test('Inter V3 cumulative summary has no fixed cap and old content is immutable'
   assert.throws(()=>verifyIncrementalReduction(100000,20001))
 })
 ''',encoding='utf-8')
+
+# Inter V3.1: report large imported windows AFTER successful local commit.
+# Do not touch export functions, archive representation, or any compression algorithm.
+edit('public/sw.js', "const CACHE = PREFIX + 'inter-v3'", "const CACHE = PREFIX + 'inter-v3.1'")
+
+risk='src/services/chat/importWindowRisk.ts'
+(root/risk).write_text(r'''/** A local advisory only. Historical server usage is not current request usage. */
+export const importWindowRisk = (estimated:number, archived:number|undefined, trigger:number, window:number) => {
+  if (!Number.isFinite(estimated) || estimated < 0) throw new Error('Invalid local context estimate')
+  if (estimated >= window) return 'over' as const
+  if (estimated > trigger) return 'near' as const
+  if (archived !== undefined && Number.isFinite(archived) && archived >= window) return 'historical' as const
+  return null
+}
+''',encoding='utf-8')
+(root/'src/services/chat/importWindow.ts').write_text(r'''import { getVisibleMessages } from './branches.js'
+import { CONTEXT_WINDOW, estimateNextRequest, getCompactionTrigger } from './compaction.js'
+import { importWindowRisk } from './importWindowRisk.js'
+import type { Session, UserMessage } from './types.js'
+
+export type ImportWindowNotice = {
+  id:string; title:string; estimated:number; archived?:number;
+  risk:NonNullable<ReturnType<typeof importWindowRisk>>
+}
+export const inspectImportedWindow = (session:Session):ImportWindowNotice|null => {
+  const history=getVisibleMessages(session)
+  const question:UserMessage={id:'import-window-preview',role:'user',content:'',files:[],createdAt:Date.now()}
+  const estimated=estimateNextRequest(history,question,session,new Set(session.contextExcluded??[]))
+  let archived:number|undefined
+  for(let i=history.length-1;i>=0;i--){
+    const m=history[i]
+    if(m?.role==='assistant' && Number.isSafeInteger(m.archivedContextTokens) && (m.archivedContextTokens??0)>0){archived=m.archivedContextTokens;break}
+  }
+  const risk=importWindowRisk(estimated,archived,getCompactionTrigger(),CONTEXT_WINDOW)
+  return risk ? {id:session.id,title:session.title||'未命名对话',estimated,archived,risk}:null
+}
+// Ephemeral UI navigation only: never written into chat history or archives.
+let target:string|null=null
+export const requestImportedContext=(id:string)=>{target=id}
+export const consumeImportedContext=(id:string)=>{
+  if(target!==id)return false
+  target=null
+  return true
+}
+''',encoding='utf-8')
+# A read-only observation during the existing staged import, not a second read of the archive.
+imp='src/services/chat/history/importArchive.ts'
+edit(imp,"import * as db from '../db.js'", "import * as db from '../db.js'\nimport type { Session } from '../types.js'")
+edit(imp,'  onProgress?: (fraction: number) => void\n): Promise<void> => {','  onProgress?: (fraction: number) => void,\n  onImportedSession?: (session: Session) => void\n): Promise<void> => {')
+edit(imp,'        await db.addStagingSession(local.session)','        await db.addStagingSession(local.session)\n        onImportedSession?.(local.session)')
+backup='src/services/chat/backup.ts'
+edit(backup,'  onProgress?: (fraction: number) => void\n}', '  onProgress?: (fraction: number) => void\n  /** Optional read-only inspection; must not change imported messages. */\n  onImportedSession?: (session: Session) => void\n}')
+edit(backup,'return replaceHistory(() => importArchive(file, options.onProgress)).catch(explainStorage)', 'return replaceHistory(() => importArchive(file, options.onProgress, options.onImportedSession)).catch(explainStorage)')
+# Clear stale ephemeral compression indicators when a replacement archive is committed.
+edit(store,'      sessionSaveErrors: {},\n      activeId: null,','      sessionSaveErrors: {},\n      interProgress: {},\n      activeId: null,')
+
+settings='src/components/settings/SettingsDialog.tsx'
+edit(settings,"import { useChatStore } from '../../services/chat/store.js'", "import { useChatStore, selectSession } from '../../services/chat/store.js'\nimport { inspectImportedWindow, requestImportedContext, type ImportWindowNotice } from '../../services/chat/importWindow.js'\nimport { CONTEXT_WINDOW, getCompactionTrigger } from '../../services/chat/compaction.js'")
+edit(settings,'  const importing = useRef(false)\n\n  const confirm', '''  const importing = useRef(false)
+  const [windowNotice,setWindowNotice]=useState<{items:ImportWindowNotice[];unchecked:number}|null>(null)
+  const confirm''')
+edit(settings,'    let lastPercent = 0\n    try {\n      const count = await importHistory(current, {\n        skipSnapshot,','''    let lastPercent = 0
+    const notices:ImportWindowNotice[]=[]
+    let unchecked=0
+    setWindowNotice(null)
+    try {
+      const count = await importHistory(current, {
+        skipSnapshot,
+        onImportedSession: session=>{
+          try{const notice=inspectImportedWindow(session);if(notice)notices.push(notice)}
+          catch{unchecked++}
+        },''')
+edit(settings,"      setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })", "      setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })\n      if(notices.length||unchecked)setWindowNotice({items:notices.sort((a,b)=>Math.max(b.estimated,b.archived??0)-Math.max(a.estimated,a.archived??0)),unchecked})")
+edit(settings,'  return { file, skipSnapshot, busy, status, select: setFile, cancel, confirm }','  return { file, skipSnapshot, busy, status, select: setFile, cancel, confirm, windowNotice, dismissWindowNotice:()=>setWindowNotice(null) }')
+# Keep the settings surface open until the import result can be shown.
+edit(settings,'          if (!historyDelete.busy) {\n            closeSettings()', '          if (!historyDelete.busy && !historyImport.busy) {\n            closeSettings()')
+edit(settings,'      {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}', '''      {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
+      {historyImport.windowNotice && <ImportedWindowModal notice={historyImport.windowNotice} onClose={historyImport.dismissWindowNotice} />}''')
+# Separate, dismissible prompt, visible only after a successful import.
+p=root/settings
+p.write_text(p.read_text(encoding='utf-8')+r'''
+
+const ImportedWindowModal=({notice,onClose}:{notice:{items:ImportWindowNotice[];unchecked:number};onClose:()=>void})=>{
+  const fmt=(n:number)=>Math.round(n).toLocaleString('en-US')
+  const open=(id:string)=>{
+    requestImportedContext(id)
+    selectSession(id)
+    onClose()
+    closeSettings()
+  }
+  const first=notice.items[0]
+  return <Modal title="历史导入完成 · 上下文容量提醒" onClose={onClose} footer={<>
+    <Button variant="outlined" onClick={onClose}>暂时只阅读</Button>
+    {first&&<Button onClick={()=>open(first.id)}>前往手动压缩</Button>}
+  </>}>
+    <div style={{display:'flex',flexDirection:'column',gap:12,lineHeight:1.55}}>
+      <div>完整聊天记录已按原版格式导入。本次仅在本地估算容量，没有调用压缩 API，也没有自动压缩或删除原文。</div>
+      {notice.items.length>0&&<div>以下 {notice.items.length} 个会话接近或可能超过上下文窗口。建议先压缩早期对话，再发送新消息。</div>}
+      <div style={{maxHeight:'40vh',overflowY:'auto',display:'flex',flexDirection:'column',gap:12}}>
+        {notice.items.map(item=><div key={item.id} style={{padding:12,border:'1px solid var(--dsw-alias-border-l2, #ccc)',borderRadius:12}}>
+          <strong style={{overflowWrap:'anywhere'}}>{item.title}</strong>
+          <div style={{fontSize:13,marginTop:4}}>{item.risk==='over'?'预计已超出窗口':item.risk==='near'?'已接近或超过自动压缩触发线':'历史用量曾达到窗口上限'}</div>
+          <div style={{fontSize:21,fontWeight:600,marginTop:4}}>{fmt(item.estimated)} <span style={{fontSize:12,fontWeight:400}}>tokens · 本地预估</span></div>
+          <progress style={{width:'100%'}} max={CONTEXT_WINDOW} value={Math.min(item.estimated,CONTEXT_WINDOW)} aria-label="预估上下文占用"/>
+          <div style={{fontSize:12}}>模型窗口 {fmt(CONTEXT_WINDOW)} · 预计占用 {(item.estimated/CONTEXT_WINDOW*100).toFixed(1)}%</div>
+          {item.archived!==undefined&&<div style={{fontSize:12}}>归档最近记录的累计用量：{fmt(item.archived)}（历史参考，非当前实际输入）</div>}
+          <button type="button" style={{marginTop:8,textDecoration:'underline',cursor:'pointer',font:'inherit',color:'inherit',border:0,background:'transparent',padding:0}} onClick={()=>open(item.id)}>打开此对话的上下文管理</button>
+        </div>)}
+      </div>
+      {notice.unchecked>0&&<div>有 {notice.unchecked} 个会话无法完成本地估算，但导入已成功。请在上下文管理中查看。</div>}
+      <div style={{fontSize:12}}>当前自动压缩触发线：{fmt(getCompactionTrigger())} tokens。自动压缩开关维持原设置，只有后续发送时才可能触发；暂时只阅读不会产生压缩费用。</div>
+    </div>
+  </Modal>
+}
+''',encoding='utf-8')
+# Opening the chosen imported session routes to the existing context panel, never starts a compression.
+view='src/components/session/SessionView.tsx'
+edit(view,"import { ContextPanel } from './ContextPanel.js'", "import { ContextPanel } from './ContextPanel.js'\nimport { consumeImportedContext } from '../../services/chat/importWindow.js'")
+edit(view,'  const [contextOpen, setContextOpen] = useState(false)', '''  const [contextOpen, setContextOpen] = useState(false)
+  useEffect(()=>{if(consumeImportedContext(session.id))setContextOpen(true)},[session.id])''')
+
+# Add boundary tests to the existing CI test command. No deployment workflow changes.
+p=root/'tests/min-v3-context.test.mjs'
+if p.exists():
+    p.write_text(p.read_text(encoding='utf-8')+r'''
+import { importWindowRisk } from '../src/services/chat/importWindowRisk.ts'
+test('Inter V3.1 import warning distinguishes local estimates and archived history',()=>{
+  assert.equal(importWindowRisk(500000,undefined,880000,1000000),null)
+  assert.equal(importWindowRisk(880000,undefined,880000,1000000),null)
+  assert.equal(importWindowRisk(880001,undefined,880000,1000000),'near')
+  assert.equal(importWindowRisk(1000000,undefined,880000,1000000),'over')
+  assert.equal(importWindowRisk(2000000,undefined,880000,1000000),'over')
+  assert.equal(importWindowRisk(400000,1500000,880000,1000000),'historical')
+  assert.throws(()=>importWindowRisk(NaN,undefined,880000,1000000))
+})
+''',encoding='utf-8')
+print('WHITE Inter V3.1: post-import local window advisory; export and compaction logic unchanged.')
