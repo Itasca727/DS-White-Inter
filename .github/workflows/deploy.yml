@@ -1,0 +1,73 @@
+name: Build and deploy WHITE Inter
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+concurrency:
+  group: white-inter-pages
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Checkout pinned WHITE upstream
+        uses: actions/checkout@v4
+        with:
+          repository: christinemal721-spec/DS-WHITE
+          ref: 953d2ff0b7e1d3e0c0bee0a6ab1a1937da081ac0
+          path: base
+          persist-credentials: false
+      - name: Checkout pinned Min V3
+        uses: actions/checkout@v4
+        with:
+          repository: Itasca727/DS-White-Min
+          ref: 2300d2bdc8709511bac98b0e8853db78780b2617
+          path: min-source
+          persist-credentials: false
+      - name: Install icon rasterizer
+        run: python -m pip install cairosvg
+      - name: Apply Min and Inter overlays
+        run: |
+          python patch/apply_min.py min-source/.github/workflows/deploy.yml base
+          python patch/apply.py base
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+          package_json_file: base/package.json
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: base/pnpm-lock.yaml
+      - name: Test compression invariants
+        run: node --experimental-strip-types --test tests/inter-core.test.mjs
+      - name: Test Min context accounting
+        working-directory: base
+        run: node --experimental-strip-types --test tests/min-v3-context.test.mjs
+      - name: Install and build
+        working-directory: base
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm type
+          pnpm build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WHITE-Inter-dist
+          path: base/dist
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: base/dist
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
