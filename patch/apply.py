@@ -96,7 +96,7 @@ edit(cp,'            {/* 两种压缩同时开着时，说明它们怎么叠加 
 copy('InterCompactionStatus.tsx','src/components/session/InterCompactionStatus.tsx');copy('inter-status.css','src/components/session/inter-status.css')
 # GitHub Pages project paths share one origin. Isolate IndexedDB, localStorage and PWA caches.
 edit('src/services/chat/db.ts', "openDB<ChatDB>('chat-demo',", "openDB<ChatDB>('white-inter-chat',")
-edit('public/sw.js', "const PREFIX = 'white-pwa-'", "const PREFIX = 'white-inter-pwa-'")
+edit('public/sw.js', "const PREFIX = 'white-min-pwa-'", "const PREFIX = 'white-inter-pwa-'")
 for p in [* (root/'src').rglob('*.ts'), * (root/'src').rglob('*.tsx'), root/'src/index.html']:
     s=p.read_text(encoding='utf-8')
     # Only namespaces, not official system prompts or role names.
