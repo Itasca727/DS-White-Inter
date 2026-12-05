@@ -234,3 +234,160 @@ a=s.index('            {/* 两种压缩同时开着时，说明它们怎么叠�
 # Keep original layout, add only a native-looking action.
 p=root/'src/components/session/inter-status.css';p.write_text(p.read_text(encoding='utf-8')+'''\n.inter-manual-actions{display:flex;flex-direction:column;gap:8px;margin-top:12px;font-size:12px;line-height:1.55}.inter-manual-start{width:100%;min-height:42px;border:0;border-radius:13px;background:var(--white-indigo,#5c6bfe);color:#fff;font:inherit;font-size:14px;font-weight:600;cursor:pointer}.inter-manual-start:disabled{opacity:.5;cursor:not-allowed}\n''',encoding='utf-8')
 print('WHITE Inter V2: manual action, real progress, persistent compressed request even with auto off.')
+
+# Inter V3: preserve the exact V2.1 classifier and retry behavior. Only the
+# incremental reduction, persistence, and summary editor are changed.
+edit('public/sw.js', "const CACHE = PREFIX + 'inter-v2'", "const CACHE = PREFIX + 'inter-v3'")
+edit('src/services/chat/types.ts', '  interStats?: { before:number; after:number; rounds:number; skipped:number; requestBefore:number; requestAfter:number }', '  editedAt?: number\n  interStats?: { before:number; after:number; rounds:number; skipped:number; requestBefore:number; requestAfter:number; incremental?: boolean }')
+# Leave the repository's old core tests intact; new V3 exports are added to the generated source.
+v3core=r'''
+/** No arbitrary cumulative limit: validate the NEW contribution independently. */
+export const incrementalBudget = (before:number,retry=false) => Math.max(0,Math.floor(before*(retry?0.05:0.1)))
+export const verifyIncrementalReduction = (before:number,after:number) => {
+  if(!Number.isFinite(before)||!Number.isFinite(after)||before<=0||after<0||after>Math.floor(before*0.2)) throw new Error(`新增内容压缩率不足：${before} → ${after}（估算 tokens，至少减少 80%）`)
+}
+export const appendEventSummary = (old:string, fresh:string) => fresh ? (old ? old+'\n'+fresh : fresh) : old
+'''
+p=root/'src/services/chat/inter-core.ts';p.write_text(p.read_text(encoding='utf-8')+'\n'+v3core,encoding='utf-8')
+edit(c,"import { outputBudget, verifyReduction, parseEvents } from './inter-core.js'", "import { incrementalBudget, verifyIncrementalReduction, appendEventSummary, parseEvents } from './inter-core.js'")
+edit(c,'const MERGE_SYSTEM = `将历史事实和新增事件合并去重，','const MERGE_SYSTEM = `只精简本次新增的事件，')
+edit(c,'''  // The budget includes the old summary that is being replaced, not all historical original text.
+  const before = estimateTextTokens(compactionSystem(previous)) + rounds.reduce((s,r)=>s+roundTokens(r),0)
+  const cap=outputBudget(before)''','''  // Existing coverage is never re-submitted, even if a caller accidentally passes covered IDs.
+  const already=new Set(previous?.msgIds??[])
+  const unique=new Set<string>()
+  rounds=rounds.filter(([u])=>{if(already.has(u.id)||unique.has(u.id))return false;unique.add(u.id);return true})
+  if(rounds.length<10)throw new Error('新增未压缩完整轮次不足 10 轮')
+  const before = rounds.reduce((s,r)=>s+roundTokens(r),0)
+  const cap=incrementalBudget(before)''')
+p=root/c;s=p.read_text(encoding='utf-8');a=s.index("  const merged=[previous?.text||'',...events]");s=s[:a]+r'''  const newEvents=events.join('\n')
+  const oldText=previous?.text??''
+  const textCost=(text:string)=>estimateTextTokens(compactionSystem({text,msgIds:[],coveredTokens:0,createdAt:0}))
+  const oldCost=textCost(oldText)
+  const newCost=(fresh:string)=>Math.max(0,textCost(appendEventSummary(oldText,fresh))-oldCost)
+  emit(65,'只精简本次新增事件；已有摘要保持原样')
+  let fresh=newEvents
+  if(newCost(fresh)>cap){
+    let accepted=false; let why=''
+    for(let attempt=0;attempt<2;attempt++){
+      const target=incrementalBudget(before,attempt>0)
+      try {
+        // Crucially, oldText is never included in the model input.
+        const candidate=await callText(apiKey,MERGE_SYSTEM,`仅压缩这批新增事件，目标最多 ${target} 估算 tokens，宁可舍弃次要细节。\n${newEvents}`,signal,target)
+        fresh=candidate==='NONE'?'':candidate
+        if(!fresh && newEvents)throw new Error('模型把本批实质事件全部删除')
+        verifyIncrementalReduction(before,newCost(fresh));accepted=true;break
+      }catch(e){why=e instanceof Error?e.message:String(e);if(signal.aborted)throw e}
+    }
+    if(!accepted)throw new Error(`新增事件两次精简未达标：${why}`)
+  }
+  signal.throwIfAborted()
+  emit(85,'校验新增压缩率；保留此前全部压缩成果')
+  const after=newCost(fresh)
+  verifyIncrementalReduction(before,after)
+  const text=appendEventSummary(oldText,fresh)
+  return {text,msgIds:[...new Set([...(previous?.msgIds??[]),...rounds.map(([u])=>u.id)])],coveredTokens:(previous?.coveredTokens??0)+before,createdAt:Date.now(),editedAt:previous?.editedAt,interStats:{before,after,rounds:rounds.length,skipped:rounds.length-kept,requestBefore:0,requestAfter:0,incremental:true}}
+}
+''';p.write_text(s,encoding='utf-8')
+# Fix the initial progress count to reflect actual newly eligible rounds.
+edit(c,'  emit(10,`读取 ${rounds.length} 轮早期对话`)\n','')
+edit(c,"  if(rounds.length<10)throw new Error('新增未压缩完整轮次不足 10 轮')", "  if(rounds.length<10)throw new Error('新增未压缩完整轮次不足 10 轮')\n  emit(10,`读取 ${rounds.length} 轮新增未压缩对话`)")
+# An oversized protected summary is a visible error, not a reason to rewrite it.
+edit(store,'import { verifyRequest } from \'./inter-core.js\'', "import { verifyRequest, verifyIncrementalReduction } from './inter-core.js'\nimport { estimateTextTokens } from '../api/contextEstimate.js'\nimport type { Compaction } from './types.js'")
+edit(store,'              verifyRequest(requestBefore,requestAfter,getCompactionTrigger())', '''              if(requestAfter>=getCompactionTrigger())throw new Error('压缩后仍超过窗口触发线；已有摘要已保护，不会自动改写。请人工精简摘要或缩小发送范围。')
+              verifyRequest(requestBefore,requestAfter,getCompactionTrigger())''')
+# Manual edit is transactional. Reuse the stream lock and the actual request estimator.
+editor=r'''
+export const saveInterSummary = async (sessionId:string, expected:Compaction, value:string):Promise<void> => {
+  const current=getSession(sessionId)
+  if(!current || get().importingHistory || deletingSessions.has(sessionId) || getStreamController(sessionId))throw new Error('会话正在处理其他操作，请稍后再保存')
+  const history=getVisibleMessages(current)
+  const previous=validCompaction(current,history)
+  if(!previous || previous!==expected)throw new Error('摘要或会话分支已经变化，请取消编辑后重新打开')
+  const text=value.trim()
+  if(text===previous.text)return
+  const now=Date.now()
+  const candidate:Compaction={...previous,text,createdAt:now,editedAt:now}
+  const oldCost=estimateTextTokens(compactionSystem(previous))
+  const newCost=estimateTextTokens(compactionSystem(candidate))
+  // No fixed cumulative cap. Retain the minimum 80% compression on the covered text.
+  // Always permit shortening existing summaries, even legacy ones already over budget.
+  if(newCost>oldCost)verifyIncrementalReduction(previous.coveredTokens,newCost)
+  const settings=useSettings.getState()
+  const draft=getDraft(sessionId)
+  const question:UserMessage={id:'inter-summary-preview',role:'user',createdAt:Date.now(),content:draft.text.trim(),files:draft.attachments.map(a=>({id:a.id,serverId:'preview:'+a.id,name:a.file.name,size:a.file.size,mimeType:a.file.type,isImage:a.isImage}))}
+  const remaining=withoutCompacted(history,previous)
+  const built=buildRequestMessages(remaining,question,undefined,settings.thinking,createLatestReminder(settings),current)
+  const measureSummary=(summary:Compaction)=>{const b=measure({model:MODEL,system:[SYSTEM_PROMPT,compactionSystem(summary),built.system].filter(Boolean).join('\n\n'),messages:built.messages,thinking:{type:settings.thinking?'enabled':'disabled'},safety_check:SAFETY_CHECK,tools:serverTools(settings.search)},[...remaining.flatMap(m=>m.role==='user'?m.files:[]),...question.files]);return b.visible+b.opaque}
+  const before=measureSummary(previous),after=measureSummary(candidate)
+  if(after>before && after>=getCompactionTrigger())throw new Error('修改后预计请求超过安全触发线，请先精简摘要')
+  const controller=new AbortController()
+  const epoch=historyEpoch
+  set(state=>({streaming:{...state.streaming,[sessionId]:controller}}))
+  try{
+    updateSession(sessionId,session=>({...session,compaction:candidate}))
+    await persist(sessionId)
+    if(get().sessionSaveErrors[sessionId]){
+      if(getSession(sessionId)?.compaction===candidate)updateSession(sessionId,session=>({...session,compaction:previous}))
+      throw new Error('保存失败，原摘要已保留；请重试')
+    }
+    if(epoch!==historyEpoch || deletingSessions.has(sessionId) || !getSession(sessionId))throw new Error('会话已变更，无法确认保存')
+  }finally{
+    set(state=>({streaming:Object.fromEntries(Object.entries(state.streaming).filter(([id,ctrl])=>id!==sessionId||ctrl!==controller))}))
+  }
+}
+'''
+p=root/store;p.write_text(p.read_text(encoding='utf-8')+'\n'+editor,encoding='utf-8')
+# Editor lives within the existing result disclosure, preserving other UI.
+ui='src/components/session/InterCompactionStatus.tsx'
+edit(ui,"import { useChatStore } from '../../services/chat/store.js'", "import { useState } from 'react'\nimport { useChatStore, saveInterSummary } from '../../services/chat/store.js'")
+edit(ui,"import { validCompaction } from '../../services/chat/compaction.js'", "import { validCompaction, compactionSystem } from '../../services/chat/compaction.js'")
+edit(ui,"import type { Session } from '../../services/chat/types.js'", "import type { Session, Compaction } from '../../services/chat/types.js'")
+edit(ui,'  const stats = saved?.interStats',r'''  const stats = saved?.interStats
+  const busy=useChatStore(s=>!!s.streaming[session.id])
+  const [editing,setEditing]=useState<{base:Compaction;text:string}|null>(null)
+  const [saving,setSaving]=useState(false)
+  const [feedback,setFeedback]=useState('')
+  const [error,setError]=useState(false)
+  const savedCost=saved?estimateTextTokens(compactionSystem(saved)):0
+  const draftCost=editing?estimateTextTokens(compactionSystem({...editing.base,text:editing.text.trim()})):0
+  const save=async()=>{
+    if(!editing||saving||busy)return
+    if(!editing.text.trim()&&editing.base.text.trim()&&!window.confirm('清空摘要正文？已覆盖的原文仍不会发送；可另用恢复原文撤销全部压缩。'))return
+    setSaving(true);setFeedback('');setError(false)
+    try{await saveInterSummary(session.id,editing.base,editing.text);setEditing(null);setFeedback('已保存；后续压缩不会重写这段内容。')}
+    catch(e){setError(true);setFeedback(e instanceof Error?e.message:String(e))}
+    finally{setSaving(false)}
+  }''')
+edit(ui,"        <div className={styles.resultSub}>{failed?'上一次成功的压缩成果':'已生效的早期对话压缩成果'}</div>",'''        <div className={styles.resultSub}>{failed?'上一次成功的压缩成果':'已生效的早期对话压缩成果'}</div>
+        <div className={styles.resultSub}>累计已覆盖 {saved.msgIds.length} 轮 · 当前累计摘要 {fmt(savedCost)} tokens（估算，无固定容量上限）</div>
+        {saved.editedAt && <div className={styles.resultSub}>已人工修改 · 后续只追加新事件，不改写旧内容</div>}
+        {stats && <div className={styles.resultSub}>{stats.incremental?'最近一次新增压缩（不含已有摘要）':'升级前最后一次压缩统计'}</div>}''')
+edit(ui,'整个请求（预估）：','压缩当时的整个请求（预估）：')
+edit(ui,'''    </div><details><summary>查看压缩成果</summary><div className="inter-summary">{saved.text || '无实质事件，已跳过原文，不新增摘要。'}</div>{saved.text && <button type="button" className={styles.resultClear} onClick={()=>void navigator.clipboard.writeText(saved.text).catch(()=>{})}>复制</button>}</details></>}''',r'''    </div><details><summary>查看压缩成果</summary>
+      {editing?<>
+        <textarea className="inter-summary-editor" aria-label="编辑压缩成果" value={editing.text} disabled={saving} onChange={e=>setEditing({...editing,text:e.target.value})}/>
+        <div className="inter-muted">编辑后约 {fmt(draftCost)} tokens · 原摘要 {fmt(savedCost)} tokens · 不调用 API</div>
+        {editing.base!==saved&&<div className="inter-error">摘要已变化，请取消后重新编辑。</div>}
+        <div className="inter-editor-actions"><button type="button" className={styles.resultClear} disabled={saving} onClick={()=>{setEditing(null);setFeedback('');setError(false)}}>取消</button><button type="button" className="inter-manual-start" disabled={saving||busy||editing.base!==saved} onClick={()=>void save()}>{saving?'保存中…':'保存修改'}</button></div>
+      </>:<><div className="inter-summary">{saved.text || '无实质事件，已跳过原文，不新增摘要。'}</div><div className="inter-editor-actions"><button type="button" className={styles.resultClear} disabled={busy} onClick={()=>{setEditing({base:saved,text:saved.text});setFeedback('');setError(false)}}>编辑成果</button>{saved.text && <button type="button" className={styles.resultClear} onClick={()=>void navigator.clipboard.writeText(saved.text).then(()=>{setError(false);setFeedback('已复制')}).catch(()=>{setError(true);setFeedback('复制失败，请手动选择文本')})}>复制</button>}</div></>}
+      {feedback && <div role="status" className={error?'inter-error':'inter-muted'}>{feedback}</div>}
+    </details></>}''')
+p=root/'src/components/session/inter-status.css';p.write_text(p.read_text(encoding='utf-8')+'''\n.inter-summary-editor{display:block;box-sizing:border-box;width:100%;min-height:200px;resize:vertical;margin:10px 0;padding:12px;border:1px solid var(--dsw-alias-border-l2,#d9d9e3);border-radius:12px;background:var(--dsw-alias-bg-base,#fff);color:var(--dsw-alias-label-primary,#20212a);font:inherit;line-height:1.6}.inter-editor-actions{display:flex;align-items:center;gap:10px;margin-top:8px}.inter-editor-actions .inter-manual-start{flex:1}.inter-editor-actions button:disabled{opacity:.5;cursor:not-allowed}\n''',encoding='utf-8')
+edit(cp,'剩余可压缩 {available} 轮 · 每次至少 10 轮 · 选择轮数后点击开始，成功后才生效。','剩余可压缩 {available} 轮 · 每次至少 10 轮 · 只处理尚未压缩的轮次，已有摘要不重写。')
+print('WHITE Inter V3: append-only incremental summaries; local editable results; original storage retained.')
+
+# Re-run V3 invariants in the existing CI test step without changing deploy.yml.
+p=root/'tests/min-v3-context.test.mjs'
+if p.exists():
+    p.write_text(p.read_text(encoding='utf-8')+r'''
+import { incrementalBudget, verifyIncrementalReduction, appendEventSummary } from '../src/services/chat/inter-core.ts'
+test('Inter V3 cumulative summary has no fixed cap and old content is immutable',()=>{
+  const old='人工确认的旧事件'.repeat(5000)
+  assert.equal(appendEventSummary(old,'新事件'),old+'\n新事件')
+  assert.equal(appendEventSummary(old,''),old)
+  assert.equal(incrementalBudget(100000),10000)
+  assert.doesNotThrow(()=>verifyIncrementalReduction(100000,10000))
+  assert.throws(()=>verifyIncrementalReduction(100000,20001))
+})
+''',encoding='utf-8')
