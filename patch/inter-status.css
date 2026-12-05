@@ -1,0 +1,8 @@
+.inter-compaction{margin-top:12px;padding-top:12px;border-top:1px solid var(--ctx-line);display:flex;flex-direction:column;gap:8px;font-size:12px;line-height:1.55;color:var(--dsw-alias-label-primary)}
+.inter-status-head{display:flex;justify-content:space-between;align-items:center;color:var(--ctx-ink)}
+.inter-compaction progress{appearance:none;width:100%;height:7px;border:0;border-radius:999px;overflow:hidden;background:var(--ctx-field);accent-color:var(--white-indigo,#5c6bfe)}
+.inter-compaction progress::-webkit-progress-bar{background:var(--ctx-field)}
+.inter-compaction progress::-webkit-progress-value{background:linear-gradient(90deg,var(--white-mid,#8c9eff),var(--white-indigo,#5c6bfe));border-radius:999px;transition:width .25s ease}
+.inter-compaction progress::-moz-progress-bar{background:var(--white-indigo,#5c6bfe)}
+.inter-compaction progress.inter-failed::-webkit-progress-value{background:#e5484d}.inter-compaction progress.inter-failed::-moz-progress-bar{background:#e5484d}
+.inter-muted{color:var(--dsw-alias-label-secondary)}.inter-error{color:#e5484d;overflow-wrap:anywhere}.inter-summary{white-space:pre-wrap;overflow-wrap:anywhere;max-height:240px;overflow:auto;padding:10px;background:var(--ctx-field);border-radius:12px;margin:6px 0}.inter-compaction summary{cursor:pointer;color:var(--ctx-ink)}
