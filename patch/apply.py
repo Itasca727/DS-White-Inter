@@ -531,7 +531,7 @@ print('WHITE Inter V3.1: post-import local window advisory; export and compactio
 
 
 # WHITE Inter V3.2: local favorites hierarchy only; leave compaction and exports of chat history unchanged.
-edit('public/sw.js', "const CACHE = PREFIX + 'inter-v3.1'", "const CACHE = PREFIX + 'inter-v3.2'")
+edit('public/sw.js', "const CACHE = PREFIX + 'inter-v3.1'", "const CACHE = PREFIX + 'inter-v3.2.1'")
 p=root/'src/services/favorites.ts'
 assert p.is_file(), 'Expected Min favorites source'
 p.write_text(r'''import { create } from 'zustand'
@@ -547,15 +547,28 @@ const valid = (x:any):x is Favorite => !!x && typeof x.sessionId==='string' && t
 const validFolder = (x:any):x is FavoriteFolder => !!x && typeof x.id==='string' && !!x.id && typeof x.sessionId==='string' && typeof x.name==='string' && !!x.name.trim() && typeof x.title==='string'
 const validPlacement = (x:any):x is Placement => !!x && typeof x.sessionId==='string' && typeof x.messageId==='string' && typeof x.groupId==='string'
 const keyOf = (x:{sessionId:string;messageId:string})=>JSON.stringify([x.sessionId,x.messageId])
-const loadItems = ():Favorite[]=>{try{const rows=JSON.parse(localStorage.getItem(KEY)||'[]');return Array.isArray(rows)?rows.filter(valid):[]}catch{return []}}
-const loadGroups = (items:Favorite[]):GroupState=>{try{
-  const raw=JSON.parse(localStorage.getItem(GROUP_KEY)||'null')
+const loadItems = (strict=false):Favorite[]=>{try{
+  const rows=JSON.parse(localStorage.getItem(KEY)??'[]')
+  if(strict&&(!Array.isArray(rows)||!rows.every(valid)))throw new Error('本地收藏格式异常，已停止写入以保护原有收藏')
+  return Array.isArray(rows)?rows.filter(valid):[]
+}catch(error){if(strict)throw error;return []}}
+const loadGroups = (items:Favorite[],strict=false):GroupState=>{try{
+  const stored=localStorage.getItem(GROUP_KEY)
+  const raw=JSON.parse(stored??'null')
+  if(strict&&stored!==null&&(!Array.isArray(raw?.folders)||!raw.folders.every(validFolder)||!Array.isArray(raw?.placements)||!raw.placements.every(validPlacement)))throw new Error('本地收藏分组格式异常，已停止写入以保护原有收藏')
   const folders:FavoriteFolder[]=Array.isArray(raw?.folders)?raw.folders.filter(validFolder):[]
   const ids=new Set(items.map(keyOf))
   const placements:Placement[]=Array.isArray(raw?.placements)?raw.placements.filter(validPlacement).filter((p:Placement)=>ids.has(keyOf(p))&&folders.some(f=>f.id===p.groupId&&f.sessionId===p.sessionId)):[]
   return {folders,placements}
-}catch{return {folders:[],placements:[]}}}
-export const useFavorites=create<FavoriteState>(()=>{const items=loadItems();return {items,...loadGroups(items)}})
+}catch(error){if(strict)throw error;return {folders:[],placements:[]}}}
+const loadState=(strict=false):FavoriteState=>{const items=loadItems(strict);return {items,...loadGroups(items,strict)}}
+export const useFavorites=create<FavoriteState>(()=>loadState())
+// Read current persisted data before every mutation, not a stale tab's snapshot.
+const latestState=()=>loadState(true)
+if(typeof window!=='undefined')window.addEventListener('storage',event=>{
+  if(event.storageArea!==localStorage||(event.key!==null&&event.key!==KEY&&event.key!==GROUP_KEY))return
+  try{useFavorites.setState(latestState())}catch{ /* preserve last readable state */ }
+})
 const groupPart=(s:FavoriteState):GroupState=>({folders:s.folders,placements:s.placements})
 const commit=(next:FavoriteState,writeItems:boolean,writeGroups:boolean)=>{
   // Write group metadata first; if updating the legacy array fails, restore previous metadata.
@@ -566,12 +579,12 @@ const commit=(next:FavoriteState,writeItems:boolean,writeGroups:boolean)=>{
   useFavorites.setState(next)
 }
 export const removeFavorite=(sessionId:string,messageId:string)=>{
-  const s=useFavorites.getState(),key=keyOf({sessionId,messageId})
+  const s=latestState(),key=keyOf({sessionId,messageId})
   const placements=s.placements.filter(p=>keyOf(p)!==key)
   commit({...s,items:s.items.filter(x=>keyOf(x)!==key),placements},true,placements.length!==s.placements.length)
 }
 export const toggleFavorite=(sessionId:string,messageId:string,title:string,text:string)=>{
-  const s=useFavorites.getState(),key=keyOf({sessionId,messageId})
+  const s=latestState(),key=keyOf({sessionId,messageId})
   if(s.items.some(x=>keyOf(x)===key)){removeFavorite(sessionId,messageId);return false}
   if(!text.trim())return false
   const placements=s.placements.filter(p=>keyOf(p)!==key)
@@ -580,37 +593,40 @@ export const toggleFavorite=(sessionId:string,messageId:string,title:string,text
 const checkName=(name:string)=>{const n=name.trim();if(!n||n.length>80||n==='未分组')throw new Error('请输入 1–80 字的分组名称，不能使用“未分组”');return n}
 const newId=()=>crypto.randomUUID()
 export const createFavoriteFolder=(sessionId:string,title:string,name:string)=>{
-  const s=useFavorites.getState(),n=checkName(name)
+  const s=latestState(),n=checkName(name)
   if(s.folders.some(f=>f.sessionId===sessionId&&f.name===n))throw new Error('该分组已存在')
   const folder={id:newId(),sessionId,name:n,title}
   commit({...s,folders:[...s.folders,folder]},false,true);return folder.id
 }
 export const renameFavoriteFolder=(id:string,name:string)=>{
-  const s=useFavorites.getState(),folder=s.folders.find(f=>f.id===id),n=checkName(name)
+  const s=latestState(),folder=s.folders.find(f=>f.id===id),n=checkName(name)
   if(!folder)throw new Error('分组已不存在')
   if(s.folders.some(f=>f.id!==id&&f.sessionId===folder.sessionId&&f.name===n))throw new Error('该分组已存在')
   commit({...s,folders:s.folders.map(f=>f.id===id?{...f,name:n}:f)},false,true)
 }
 export const deleteFavoriteFolder=(id:string)=>{
-  const s=useFavorites.getState()
+  const s=latestState()
   commit({...s,folders:s.folders.filter(f=>f.id!==id),placements:s.placements.filter(p=>p.groupId!==id)},false,true)
 }
 export const moveFavorites=(sessionId:string,messageIds:string[],groupId:string|null)=>{
-  const s=useFavorites.getState()
+  const s=latestState()
   if(groupId!==null&&!s.folders.some(f=>f.id===groupId&&f.sessionId===sessionId))throw new Error('目标分组不存在')
   const ids=new Set(s.items.filter(x=>x.sessionId===sessionId&&messageIds.includes(x.messageId)).map(x=>x.messageId))
   const placements=s.placements.filter(p=>p.sessionId!==sessionId||!ids.has(p.messageId))
   if(groupId!==null)for(const messageId of ids)placements.push({sessionId,messageId,groupId})
   commit({...s,placements},false,true)
 }
-export const exportFavorites=()=>{const s=useFavorites.getState();return JSON.stringify({version:2,items:s.items,...groupPart(s)},null,2)}
+export const exportFavorites=()=>{const s=latestState();return JSON.stringify({version:2,items:s.items,...groupPart(s)},null,2)}
 export const importFavorites=(raw:string)=>{
   const data=JSON.parse(raw)
   if(![1,2].includes(data?.version)||!Array.isArray(data.items)||!data.items.every(valid))throw new Error('收藏文件格式无效')
   if(data.version===2&&(!Array.isArray(data.folders)||!data.folders.every(validFolder)||!Array.isArray(data.placements)||!data.placements.every(validPlacement)))throw new Error('收藏分组文件格式无效')
-  const s=useFavorites.getState(),items=[...s.items],folders=[...s.folders],placements=[...s.placements]
-  const seen=new Set(items.map(keyOf))
-  for(const x of data.items as Favorite[]){const k=keyOf(x);if(!seen.has(k)){seen.add(k);items.push({sessionId:x.sessionId,messageId:x.messageId,title:x.title,text:x.text,savedAt:x.savedAt})}}
+  const s=latestState(),items:Favorite[]=[],folders=[...s.folders],placements=[...s.placements]
+  const seen=new Set<string>()
+  // Existing entries win, including their original text and timestamp.
+  for(const x of s.items){const k=keyOf(x);if(!seen.has(k)){seen.add(k);items.push(x)}}
+  let added=0, skipped=0
+  for(const x of data.items as Favorite[]){const k=keyOf(x);if(seen.has(k)){skipped++;continue}seen.add(k);items.push({sessionId:x.sessionId,messageId:x.messageId,title:x.title,text:x.text,savedAt:x.savedAt});added++}
   if(data.version===2){
     const mapped=new Map<string,string>(), imported=new Set<string>()
     for(const f of data.folders as FavoriteFolder[]){
@@ -624,6 +640,7 @@ export const importFavorites=(raw:string)=>{
     for(const p of data.placements as Placement[]){const k=keyOf(p),id=mapped.get(JSON.stringify([p.sessionId,p.groupId]));if(id&&seen.has(k)&&!placed.has(k)){placements.push({...p,groupId:id});placed.add(k)}}
   }
   commit({items:items.sort((a,b)=>b.savedAt-a.savedAt),folders,placements},true,data.version===2)
+  return {added,skipped,total:items.length}
 }
 ''',encoding='utf-8')
 p=root/'src/components/session/FavoritesDialog.tsx'
@@ -663,7 +680,7 @@ export const FavoritesDialog=({onClose}:{onClose:()=>void})=>{
     <div data-no-sheet-drag style={{display:'grid',gap:12,maxHeight:'65dvh',overflowY:'auto'}}>
       <input type="search" aria-label="搜索全部收藏" placeholder="搜索对话、分组或收藏内容" value={query} onChange={e=>{setQuery(e.target.value);resetSelection()}} style={{...field,width:'100%'}}/>
       <small>共 {items.length} 条收藏 · 仅存本机，不发送给 API</small>
-      <div style={actions}><Button size="s" variant="outlined" onClick={()=>{void saveFile(new File([exportFavorites()],'white-favorites.json',{type:'application/json'})).catch(()=>setNotice('导出失败'))}}>导出收藏</Button><Button size="s" variant="outlined" onClick={()=>input.current?.click()}>导入收藏</Button><input ref={input} type="file" accept=".json,application/json" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void f.text().then(raw=>{importFavorites(raw);setNotice('收藏及分组已合并')}).catch(e=>setNotice(e instanceof Error?e.message:'导入失败'))}}/></div>
+      <div style={actions}><Button size="s" variant="outlined" onClick={()=>{void Promise.resolve().then(()=>saveFile(new File([exportFavorites()],'white-favorites.json',{type:'application/json'}))).catch(e=>setNotice(e instanceof Error?e.message:'导出失败'))}}>导出收藏</Button><Button size="s" variant="outlined" onClick={()=>input.current?.click()}>合并导入收藏</Button><input ref={input} type="file" accept=".json,application/json" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void f.text().then(raw=>{const result=importFavorites(raw);setNotice(`合并完成：新增 ${result.added} 条，跳过重复 ${result.skipped} 条，现有 ${result.total} 条收藏`)}).catch(e=>setNotice(e instanceof Error?e.message:'导入失败'))}}/></div>
       {notice&&<small role="status">{notice}</small>}
       {needle?<div style={actions}><strong>全部收藏搜索 · {visible.length} 条</strong><Button size="s" variant="outlined" onClick={()=>setQuery('')}>退出搜索</Button></div>:selectedSession===null?<>
         <strong>按对话查看</strong>
