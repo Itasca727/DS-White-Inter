@@ -1,0 +1,642 @@
+--- a/src/components/about/AboutPage.tsx
++++ b/src/components/about/AboutPage.tsx
+@@ -104,7 +104,7 @@
+         <div ref={bodyRef} className={styles.body}>
+           <div className={styles.hero}>
+             <Signature width={132} motion="still" alt={t('appName')} />
+-            <div className={styles.version}>DS WHITE · V1.3.2</div>
++            <div className={styles.version}>WHITE Inter · V3.3</div>
+           </div>
+ 
+           <section className={clsx(styles.card, 'white-glass')}>
+--- a/src/components/base/Signature.tsx
++++ b/src/components/base/Signature.tsx
+@@ -36,7 +36,7 @@
+ }) => (
+   <span
+     role="img"
+-    aria-label={alt}
++    aria-label={`${alt} Inter`}
+     data-splash-target={splashTarget ? '' : undefined}
+     className={clsx(styles.signature, styles[motion], className)}
+     style={{ '--sig-width': `${width}px` } as CSSProperties}
+@@ -50,5 +50,6 @@
+         }} />
+       </span>
+     ) : <img className={styles.ink} src={SOURCES[variant]} alt="" draggable={false} />}
++    <span className={styles.minLabel} aria-hidden="true" style={{ backgroundImage: "url(icons/signature-inter.svg)" }} />
+   </span>
+ )
+--- a/src/components/base/updateNoticeState.ts
++++ b/src/components/base/updateNoticeState.ts
+@@ -1,4 +1,4 @@
+-export const NOTICE_VERSION = '1.3.2'
++export const NOTICE_VERSION = '3.3.0'
+ 
+ // The old single-value key was overwritten whenever an older bundle ran.
+ // Keep it read-only for migration; the new high-water mark is never downgraded.
+--- a/src/components/messages/AssistantMessage.tsx
++++ b/src/components/messages/AssistantMessage.tsx
+@@ -1,4 +1,6 @@
+ import { useTranslate } from '../../i18n/index.js'
++import { useFavorites, toggleFavorite } from '../../services/favorites.js'
++import { showToast } from '../base/toastState.js'
+ import clsx from 'clsx'
+ import { memo } from 'react'
+ import { IconRefreshOutline16, IconWarningOutline16 } from '../base/icons.js'
+@@ -61,6 +63,7 @@
+   const responseText = [answer?.text, notice?.presentation === 'response' ? notice.text : null]
+     .filter(Boolean)
+     .join('\n\n')
++  const favorited = useFavorites(s=>s.items.some(x=>x.sessionId===sessionId&&x.messageId===message.id))
+   const copyText = responseText || notice?.text
+   const compacting = useChatStore((state) => streaming && Boolean(state.compacting[sessionId]))
+   const waiting =
+@@ -159,6 +162,7 @@
+           <BranchSwitcher versions={versions} disabled={busy} onSelect={onSelectVersion} />
+           <div className={clsx(styles.actions, isLast && styles.alwaysShow)}>
+             {copyText ? <CopyButton text={copyText} /> : null}
++            {responseText && !refused && (message.status === 'done' || message.status === 'stopped') ? <IconButton icon={<span aria-hidden="true" style={{fontSize:18,lineHeight:1,color:favorited?'#d69b31':undefined}}>{favorited?'★':'☆'}</span>} tooltip={favorited?'取消收藏':'收藏回复'} tooltipPlacement="bottom" aria-label={favorited?'取消收藏':'收藏回复'} onClick={()=>{try{const title=useChatStore.getState().sessions.find(s=>s.id===sessionId)?.title||'未命名对话';showToast(toggleFavorite(sessionId,message.id,title,responseText)?'已收藏回复':'已取消收藏')}catch{showToast('收藏保存失败，请检查本机存储空间')}}}/> : null}
+             {responseText && !refused ? (
+               <ReadAloudButton messageId={message.id} text={responseText} />
+             ) : null}
+--- a/src/components/session/MobileHeader.tsx
++++ b/src/components/session/MobileHeader.tsx
+@@ -11,11 +11,13 @@
+ export const MobileHeader = ({
+   title,
+   onContext,
++  onFavorites,
+   temperature,
+ }: {
+   title?: string
+   onContext?: () => void
+   temperature?: ReactNode
++  onFavorites?: () => void
+ }) => {
+   const t = useTranslate()
+   const ref = useNoPageBounce<HTMLDivElement>(true)
+@@ -48,6 +50,7 @@
+               onClick={onContext}
+             />
+           ) : null}
++          {onFavorites ? <IconButton size="xl" tone="primary" icon={<span aria-hidden="true" style={{fontSize:22,lineHeight:1}}>☆</span>} aria-label="我的收藏" onClick={onFavorites}/> : null}
+           <IconButton
+             size="xl"
+             tone="primary"
+--- a/src/components/session/SessionView.tsx
++++ b/src/components/session/SessionView.tsx
+@@ -11,6 +11,8 @@
+ import { useRoundSelection } from '../messages/roundSelection.js'
+ import { CacheBadge, lastCacheRate } from './CacheBadge.js'
+ import { ContextPanel } from './ContextPanel.js'
++import { consumeImportedContext } from '../../services/chat/importWindow.js'
++import { FavoritesDialog } from './FavoritesDialog.js'
+ import { MobileHeader } from './MobileHeader.js'
+ import { TemperatureControl } from './TemperatureControl.js'
+ import styles from './SessionView.module.css'
+@@ -36,6 +38,8 @@
+   const isMobile = useIsMobile()
+   const title = session.title || t('untitledChat')
+   const [contextOpen, setContextOpen] = useState(false)
++  useEffect(()=>{if(consumeImportedContext(session.id))setContextOpen(true)},[session.id])
++  const [favoritesOpen, setFavoritesOpen] = useState(false)
+   const inputRef = useNoPageBounce<HTMLDivElement>(isMobile)
+   return (
+     <div className={styles.view} data-conversation="">
+@@ -43,6 +47,7 @@
+         <MobileHeader
+           title={title}
+           onContext={() => setContextOpen(true)}
++          onFavorites={() => setFavoritesOpen(true)}
+           temperature={<TemperatureControl key={session.id} session={session} mobile />}
+         />
+       ) : (
+@@ -59,6 +64,7 @@
+             <IconDataOutline16 />
+             {t('contextManagerButton')}
+           </button>
++          <button className={styles.contextButton} style={{marginLeft:8}} type="button" onClick={()=>setFavoritesOpen(true)}><span aria-hidden="true">☆</span> 我的收藏</button>
+           {!siderCollapsed && (
+             <button type="button" className="ocean-new" aria-label={t('newChat')} title={t('newChat')} onClick={newChat}>
+               <IconNewChatOutline20 />
+@@ -87,6 +93,7 @@
+           </div>
+         }
+       />
++      {favoritesOpen && <FavoritesDialog onClose={()=>setFavoritesOpen(false)} />}
+       {contextOpen && (
+         <ContextPanel session={session} onClose={() => setContextOpen(false)} />
+       )}
+--- a/src/components/settings/Appearance.tsx
++++ b/src/components/settings/Appearance.tsx
+@@ -25,7 +25,7 @@
+ }
+ const useLook = create(() => ({ ...initial(), url: '', busy: false }))
+ const photos = () =>
+-  openDB('dswhite-appearance', 1, {
++  openDB('white-inter-appearance', 1, {
+     upgrade(db) {
+       db.createObjectStore('images')
+     },
+--- a/src/components/settings/SettingsDialog.tsx
++++ b/src/components/settings/SettingsDialog.tsx
+@@ -25,7 +25,9 @@
+ } from '../../services/chat/backup.js'
+ import { markExported } from '../../services/backupReminder.js'
+ import { recoverFromStaleChunk } from '../../services/pwa.js'
+-import { useChatStore } from '../../services/chat/store.js'
++import { useChatStore, selectSession } from '../../services/chat/store.js'
++import { inspectImportedWindow, requestImportedContext, type ImportWindowNotice } from '../../services/chat/importWindow.js'
++import { CONTEXT_WINDOW, getCompactionTrigger } from '../../services/chat/compaction.js'
+ import { fetchBalance, type BalanceInfo } from '../../services/api/client.js'
+ import { regionCodes, getRegionName, provinces } from '../../services/location.js'
+ import {
+@@ -121,10 +123,8 @@
+         className={styles.dialog}
+         mainClassName={styles.dialogMain}
+         onClose={() => {
+-          if (!historyDelete.busy) {
+-            if (!historyImport.busy) {
+-              historyImport.dismiss()
+-            }
++          if (!historyDelete.busy && !historyImport.busy) {
++            historyImport.dismiss()
+             closeSettings()
+           }
+         }}
+@@ -205,6 +205,7 @@
+         </div>
+       </Modal>
+       {historyImport.file ? <ImportConfirm historyImport={historyImport} /> : null}
++      {historyImport.windowNotice && <ImportedWindowModal notice={historyImport.windowNotice} onClose={historyImport.dismissWindowNotice} />}
+       {historyDelete.opened ? <DeleteAllConfirm historyDelete={historyDelete} /> : null}
+     </>
+   )
+@@ -1035,7 +1036,7 @@
+   const [busy, setBusy] = useState(false)
+   const [status, setStatus] = useState<Status>(null)
+   const importing = useRef(false)
+-
++  const [windowNotice,setWindowNotice]=useState<{items:ImportWindowNotice[];unchecked:number}|null>(null)
+   const confirm = async () => {
+     if (!file || importing.current) {
+       return
+@@ -1046,9 +1047,16 @@
+     setBusy(true)
+     setStatus({ key: 'historyImporting', params: { percent: 0 } })
+     let lastPercent = 0
++    const notices:ImportWindowNotice[]=[]
++    let unchecked=0
++    setWindowNotice(null)
+     try {
+       const count = await importHistory(current, {
+         skipSnapshot,
++        onImportedSession: session=>{
++          try{const notice=inspectImportedWindow(session);if(notice)notices.push(notice)}
++          catch{unchecked++}
++        },
+         onProgress: (fraction) => {
+           const percent = Math.min(99, Math.floor(fraction * 100))
+           if (percent !== lastPercent) {
+@@ -1059,6 +1067,7 @@
+       })
+       setSkipSnapshot(false)
+       setStatus({ key: count === 1 ? 'historyImportedOne' : 'historyImported', params: { count } })
++      if(notices.length||unchecked)setWindowNotice({items:notices.sort((a,b)=>Math.max(b.estimated,b.archived??0)-Math.max(a.estimated,a.archived??0)),unchecked})
+     } catch (error) {
+       // eslint-disable-next-line no-console
+       console.error('history import failed', error)
+@@ -1100,6 +1109,8 @@
+     cancel,
+     dismiss,
+     confirm,
++    windowNotice,
++    dismissWindowNotice: () => setWindowNotice(null),
+   }
+ }
+ 
+@@ -1253,6 +1264,7 @@
+     />
+   )
+ }
++
+ 
+ const ImportedWindowModal=({notice,onClose}:{notice:{items:ImportWindowNotice[];unchecked:number};onClose:()=>void})=>{
+   const fmt=(n:number)=>Math.round(n).toLocaleString('en-US')
+--- a/src/i18n/en.ts
++++ b/src/i18n/en.ts
+@@ -88,12 +88,12 @@
+   updateSubtitle: 'A quick look at what changed',
+   updateV132Storage: 'Android storage improvements',
+   updateV132StorageNote: 'Improved saving and added automatic checks and recovery for missing chat entries.',
+-  updateV132Theme: 'Ocean colors across all themes',
+-  updateV132ThemeNote: 'Softer colors for longer reading sessions.',
+-  updateV132Layout: 'Layout and interaction updates',
+-  updateV132LayoutNote: 'More consistent controls and interactions with third-party providers.',
+-  updateV132Search: 'Chat search has moved',
+-  updateV132SearchNote: 'Find the search bar at the top of the sidebar.',
++  updateV132Theme: 'Five themes and custom backgrounds',
++  updateV132ThemeNote: 'Choose a local photo and adjust the background, bubble and input opacity separately.',
++  updateV132Layout: 'Per-chat temperature',
++  updateV132LayoutNote: 'Open chat parameters in the header. Temperature is inactive while thinking is enabled.',
++  updateV132Search: 'Models and providers',
++  updateV132SearchNote: 'Choose Flash, Pro or a third-party service. Estimates use a 1M window. Check your selected model’s actual limit.',
+   updateConfirm: 'I understand',
+   introConfirm: 'Got it',
+   settingsAutoCompact: 'Auto-compact context',
+--- a/src/i18n/zh.ts
++++ b/src/i18n/zh.ts
+@@ -84,12 +84,12 @@
+   updateSubtitle: '这几处变化，先看一眼',
+   updateV132Storage: '安卓端缓存优化',
+   updateV132StorageNote: '优化数据保存机制，新增历史记录自检与异常恢复。',
+-  updateV132Theme: '全系主题色-Ocean-更新',
+-  updateV132ThemeNote: '提升长时间阅读的舒适度。',
+-  updateV132Layout: '排版与交互优化',
+-  updateV132LayoutNote: '优化三方接入后的页面组件，统一UI与交互。',
+-  updateV132Search: '对话搜索位置变动',
+-  updateV132SearchNote: '搜索栏移至侧栏顶部。',
++  updateV132Theme: '五套主题与聊天背景',
++  updateV132ThemeNote: '在外观设置中选一张本机图片，分别调整背景、气泡和输入框透明度。',
++  updateV132Layout: '每个对话单独调节温度',
++  updateV132LayoutNote: '点击聊天顶部的参数按钮。深度思考开启时，温度暂不生效。',
++  updateV132Search: '模型与 API 来源',
++  updateV132SearchNote: '可切换 Flash、Pro 或第三方服务。上下文仍按 1M 估算，请留意所选模型的实际上限。',
+   updateConfirm: '我已知晓',
+   introConfirm: '我已知晓',
+   settingsAutoCompact: '自动压缩上下文',
+--- a/src/services/api/client.ts
++++ b/src/services/api/client.ts
+@@ -172,6 +172,10 @@
+   body: CreateMessageRequest,
+   signal: AbortSignal
+ ): AsyncGenerator<MessageStreamEvent> {
++  // A source switch clears the old key. Never reuse it for a later batch.
++  if (apiKey !== (useSettings.getState().apiKey ?? '')) {
++    throw new ApiError('protocol', 'API 连接已变更，请重试')
++  }
+   if (resolveApiProtocol() === 'openai') {
+     yield* streamOpenAi(apiKey, body, signal)
+     return
+@@ -365,11 +369,13 @@
+   body: CreateMessageRequest,
+   signal: AbortSignal
+ ): AsyncGenerator<MessageStreamEvent> {
++  // Capture the endpoint before awaiting local image reads.
++  const settings = useSettings.getState()
+   const messages = await toOpenAiMessages(body)
+-  const settings = useSettings.getState()
+   const ark = settings.apiSource === 'ark'
+   const payload: Record<string, unknown> = {
+-    model: body.model,
++    // Provider model IDs belong to the active connection, including internal summaries.
++    model: settings.model,
+     messages,
+     ...temperatureFields(body.temperature, body.thinking.type === 'enabled' || (ark && arkAlwaysThinks(body.model))),
+     ...(ark ? arkThinkingFields(body.model, body.thinking) : {}),
+@@ -379,7 +385,7 @@
+   if (settings.apiSource === 'siliconflow') {
+     payload.enable_thinking = body.thinking.type === 'enabled'
+   }
+-  const response = await request(`${resolveApiBase()}/chat/completions`, {
++  const response = await request(`${resolveApiBase(settings)}/chat/completions`, {
+     method: 'POST',
+     headers: {
+       Authorization: `Bearer ${apiKey}`,
+--- a/src/services/chat/backup.ts
++++ b/src/services/chat/backup.ts
+@@ -85,6 +85,8 @@
+   /** 用户确认过：导入前快照做不出来（太大 / 空间不足）也直接覆盖 */
+   skipSnapshot?: boolean
+   onProgress?: (fraction: number) => void
++  /** Optional read-only inspection; must not change imported messages. */
++  onImportedSession?: (session: Session) => void
+ }
+ 
+ const isQuotaError = (error: unknown) =>
+@@ -119,7 +121,7 @@
+         throw new BackupError('backupSnapshotFailed')
+       }
+     }
+-    return replaceHistory(() => importArchive(file, options.onProgress), { snapshot }).catch(
++    return replaceHistory(() => importArchive(file, options.onProgress, options.onImportedSession), { snapshot }).catch(
+       explainStorage
+     )
+   })
+--- a/src/services/chat/context.ts
++++ b/src/services/chat/context.ts
+@@ -276,42 +276,8 @@
+   supportsImages = true
+ ): BuiltRequest => {
+   const excluded = new Set(session?.contextExcluded ?? [])
+-  const compress = Math.max(0, session?.contextCompress ?? 0)
+-  const rounds = getContextRounds(history).filter(([user]) => !excluded.has(user.id))
+-
+-  // 旧版的「按预算自动压缩」已并入全局的自动压缩（设置里同一个开关），这里不再处理。
+-
+-  if (!compress) {
+-    return {
+-      messages: toRequestMessages(
+-        history,
+-        question,
+-        prefix,
+-        thinking,
+-        latestReminder,
+-        excluded,
+-        supportsImages
+-      ),
+-      system: '',
+-    }
+-  }
+-  const toCompress = rounds.slice(0, compress)
+-  const keep = rounds.slice(compress)
+-  const keepHistory: Message[] = []
+-  for (const [user, reply] of keep) {
+-    keepHistory.push(user, reply)
+-  }
+-  const summary = buildSummary(toCompress)
+   return {
+-    messages: toRequestMessages(
+-      keepHistory,
+-      question,
+-      prefix,
+-      thinking,
+-      latestReminder,
+-      undefined,
+-      supportsImages
+-    ),
+-    system: summary ? `【早期对话摘要】\n${summary}` : '',
+-  }
+-}
++    messages: toRequestMessages(history, question, prefix, thinking, latestReminder, excluded, supportsImages),
++    system: '',
++  }
++}
+--- a/src/services/chat/db.ts
++++ b/src/services/chat/db.ts
+@@ -65,7 +65,7 @@
+ 
+ // 每个操作拿到连接后立即创建事务；IndexedDB 按创建顺序执行范围重叠的事务，读取总能看到之前发起的写入。
+ const getDB = () =>
+-  (dbPromise ??= openDB<ChatDB>('chat-demo', DB_VERSION, {
++  (dbPromise ??= openDB<ChatDB>('white-inter-chat', DB_VERSION, {
+     terminated() {
+       dbPromise = null
+     },
+--- a/src/services/chat/history/importArchive.ts
++++ b/src/services/chat/history/importArchive.ts
+@@ -81,7 +81,8 @@
+  */
+ export const importArchive = async (
+   file: File,
+-  onProgress?: (fraction: number) => void
++  onProgress?: (fraction: number) => void,
++  onImportedSession?: (session: Session) => void
+ ): Promise<void> => {
+   if (!(await isZipFile(file))) {
+     fail('backupUnrecognized')
+@@ -183,6 +184,7 @@
+           }
+         }
+         sessionBatch.push(local.session)
++        onImportedSession?.(local.session)
+         sessionBatchBytes += entry.size
+         if (
+           sessionBatch.length >= maxSessionBatchCount ||
+--- a/src/services/chat/history/toLocal.ts
++++ b/src/services/chat/history/toLocal.ts
+@@ -217,6 +217,8 @@
+     role: 'assistant',
+     createdAt: time(message.inserted_at),
+     model: null,
++    ...(Number.isSafeInteger(message.accumulated_token_usage) && message.accumulated_token_usage > 0
++      ? { archivedContextTokens: message.accumulated_token_usage } : {}),
+     thinking: message.thinking_enabled,
+     search: message.search_enabled,
+     prefix: false,
+--- a/src/services/chat/store.ts
++++ b/src/services/chat/store.ts
+@@ -4,6 +4,11 @@
+ import { getAbortReason, throwIfAborted } from '../../utils/abort.js'
+ import { createId } from '../../utils/id.js'
+ import { ApiError, streamMessage } from '../api/client.js'
++import { contextShape, recordEstimate, measure } from '../api/contextEstimate.js'
++import { verifyRequest, verifyIncrementalReduction } from './inter-core.js'
++import { estimateTextTokens } from '../api/contextEstimate.js'
++import type { Compaction } from './types.js'
++import type { InterProgress } from './compaction.js'
+ import type { ChatModel, CreateMessageRequest } from '../api/types.js'
+ import { normalizeTemperature } from './temperature.js'
+ import { getFileErrorCode, isRetryableApiError } from '../api/errors.js'
+@@ -90,12 +95,14 @@
+       }
+     : message) as T
+ 
++/** deepseek-flash 同时支持深度思考与图片输入 */
++export const MODEL: ChatModel = 'deepseek-flash'
+ /** 所有生成请求统一携带的助手身份说明 */
+-const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
++export const SYSTEM_PROMPT = '该助手为DeepSeek，由深度求索公司创造。'
+ /** 保留最近打开的详情；当前会话、生成中及尚未成功保存的会话不淘汰。 */
+ const SESSION_CACHE_LIMIT = 5
+ /** 安全审核固定开启，所有请求都走扩展模式 */
+-const SAFETY_CHECK = { level: 'high' } as const
++export const SAFETY_CHECK = { level: 'high' } as const
+ /** 服务端判定 file_id 失效后，重新补传并重发的最多次数（不含首次请求） */
+ const FILE_RETRY_LIMIT = 2
+ /** 「图片格式不支持」时逐张剔除后重发的次数上限（每次剔除报错点名的那张） */
+@@ -104,7 +111,7 @@
+ const FILE_RETRY_BASE_DELAY = 1000
+ 
+ /** 阅读链接始终开启，智能搜索开关控制是否另行声明搜索工具（含边想边搜）。 */
+-const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
++export const serverTools = (search: boolean): CreateMessageRequest['tools'] => {
+   const tools: CreateMessageRequest['tools'] = [
+     { type: 'deepseek_read_url', name: 'deepseek_read_url' },
+   ]
+@@ -137,6 +144,7 @@
+   contextDebug: Record<string, ContextDebug>
+   /** 正在整理更早记忆（自动压缩）的会话 */
+   compacting: Record<string, boolean>
++  interProgress: Record<string, InterProgress>
+   /** 搜索结果点进来时要定位到的消息；对话列表消费后清空 */
+   jumpTarget: { sessionId: string; messageId: string; nonce: number } | null
+ }
+@@ -173,6 +181,7 @@
+   streaming: {},
+   contextDebug: {},
+   compacting: {},
++  interProgress: {},
+   jumpTarget: null,
+ }))
+ 
+@@ -650,6 +659,7 @@
+       sessionCache: {},
+       sessionLoadErrors: {},
+       sessionSaveErrors: {},
++      interProgress: {},
+       activeId: null,
+       // 导入后整套对话换了，旧的未读标记作废
+       unread: {},
+@@ -825,6 +835,27 @@
+ export const openSessionAt = (id: string, messageId: string | null) => {
+   set({ jumpTarget: messageId ? { sessionId: id, messageId, nonce: ++jumpNonce } : null })
+   selectSession(id)
++}
++
++/** 收藏定位：加载原会话，恢复被收藏回复所在分支，不删除任何消息。 */
++export const openFavoriteAt = async (id: string, messageId: string) => {
++  if (get().importingHistory || deletingSessions.has(id) || getStreamController(id)) throw new Error('当前会话暂时无法跳转')
++  if (!get().sessions.some(s=>s.id===id)) throw new Error('原会话不在当前设备')
++  await ensureSessionLoaded(id)
++  if (get().importingHistory || deletingSessions.has(id) || getStreamController(id)) throw new Error('当前会话暂时无法跳转')
++  const original = getSession(id)
++  if (!original) throw new Error('无法加载原会话')
++  const session = normalizeSession(original), byId = new Map(session.messages.map(m=>[m.id,m]))
++  const target=byId.get(messageId)
++  if (!target || target.role!=='assistant') throw new Error('原回复已不存在，仍可查看收藏内容')
++  const path: Message[] = [], seen=new Set<string>()
++  let node: Message|undefined=target
++  while(node){if(seen.has(node.id))throw new Error('原会话分支异常');seen.add(node.id);path.unshift(node);if(node.parentId==null)break;node=byId.get(node.parentId);if(!node)throw new Error('原会话分支不完整')}
++  let next=session
++  for(const m of path){if(!getVisibleMessages(next).some(x=>x.id===m.id))next=selectVersion(next,m.id)}
++  if(!getVisibleMessages(next).some(x=>x.id===messageId))throw new Error('无法恢复原回复分支')
++  if(next!==original){updateSession(id,()=>next);persist(id)}
++  openSessionAt(id,messageId)
+ }
+ 
+ /** 对话列表定位完成（或放弃）后清掉 */
+@@ -1666,24 +1697,26 @@
+             : built.messages
+         sentMessages = messages
+         // Pro 不支持服务端工具（联网搜索 / 读链接）和自动生成标题，声明了就会被服务端直接拒绝
+-        const events = streamMessage(
+-          useSettings.getState().apiKey ?? '',
+-          {
+-            model: requestModel,
+-            system: [SYSTEM_PROMPT, compactionText, built.system].filter(Boolean).join('\n\n'),
+-            messages,
+-            thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
+-            temperature,
+-            safety_check: SAFETY_CHECK,
+-            tools: proModel || openAi ? [] : serverTools(initial.search ?? false),
+-            ...(!proModel && !openAi && titleRequests.has(controller)
+-              ? { title: { enabled: true } }
+-              : {}),
+-          },
+-          controller.signal
+-        )
++        const requestBody: CreateMessageRequest = {
++          model: requestModel,
++          system: [SYSTEM_PROMPT, compactionText, built.system].filter(Boolean).join('\n\n'),
++          messages,
++          temperature,
++          thinking: { type: initial.thinking ? 'enabled' : 'disabled' },
++          safety_check: SAFETY_CHECK,
++          tools: proModel || openAi ? [] : serverTools(initial.search ?? false),
++          ...(!proModel && !openAi && titleRequests.has(controller) ? { title: { enabled: true } } : {}),
++        }
++        const estimateSession = getSession(sessionId)
++        const estimateShape = contextShape(0, validCompaction(estimateSession, prepared.history)?.msgIds ?? [], estimateSession?.contextExcluded ?? [])
++        const events = streamMessage(useSettings.getState().apiKey ?? '', requestBody, controller.signal)
++        let firstUsage: AssistantMessage['usage']
+         const blockIndexes = new Map<number, number>()
+         for await (const event of events) {
++          if (event.type === 'message_start' && !firstUsage) firstUsage = event.message.usage
++          if (event.type === 'message_stop' && !controller.signal.aborted && reply.stopReason !== 'refusal' && !prepared.prefix) {
++            recordEstimate(sessionId, requestBody, firstUsage, estimateShape, reply.id, [...prepared.history.flatMap(m=>m.role==='user'?m.files:[]), ...prepared.question.files])
++          }
+           receivedContent ||= event.type === 'content_block_start'
+           if (
+             event.type === 'message_delta' &&
+--- a/src/services/chat/types.ts
++++ b/src/services/chat/types.ts
+@@ -96,6 +96,8 @@
+   stopDetails?: StopDetails
+   /** 最近一次请求的用量，续写后更新 */
+   usage?: MessageUsage
++  /** 导入归档的累计上下文用量（含输出，非计费明细）。 */
++  archivedContextTokens?: number
+   error?: {
+     /** upload：发送前补传附件失败，请求没有发出 */
+     kind: ApiErrorKind | 'upload'
+@@ -159,6 +161,8 @@
+   createdAt: number
+   /** 模型整理失败时退回本地截取 */
+   fallback?: boolean
++  editedAt?: number
++  interStats?: { before:number; after:number; rounds:number; skipped:number; requestBefore:number; requestAfter:number; incremental?: boolean }
+ }
+ 
+ /** 会话列表元数据；消息只在打开会话时加载。 */
+--- a/public/sw.js
++++ b/public/sw.js
+@@ -1,13 +1,17 @@
+ /* WHITE PWA shell cache. API requests are never cached; only same-origin app assets. */
+-const PREFIX = 'white-pwa-'
+-const CACHE = PREFIX + 'v102'
++const PREFIX = 'white-inter-pwa-'
++const CACHE = PREFIX + 'inter-v3.3'
+ const SHELL = [
+   './',
+   './index.html',
+   './manifest.webmanifest',
+-  './icons/ocean-192.png?v=midnight',
+-  './icons/ocean-512.png?v=midnight',
+-  './icons/ocean-180.png?v=midnight',
++  './icons/icon-inter-192.png',
++  './icons/icon-inter-512.png',
++  './icons/apple-touch-icon-inter.png',
++  './icons/icon-inter.svg',
++  './icons/signature-inter.svg',
++  './icons/signature.png',
++  './manifest.webmanifest?v=inter1',
+ ]
+ 
+ // Only publish a cached document after its hashed entry files are available.
+--- a/tests/updateNoticeState.test.mjs
++++ b/tests/updateNoticeState.test.mjs
+@@ -14,34 +14,34 @@
+ const freshRuntime = () => import(moduleUrl.href + '?runtime=' + ++serial)
+ const legacy = 'white-inter:update-notice'
+ 
+-test('acknowledging 1.3.2 survives a stale 1.1.2 writer and a fresh runtime', async () => {
++test('acknowledging 3.3.0 survives a stale 1.1.2 writer and a fresh runtime', async () => {
+   storage.clear()
+   storage.set(legacy, '1.1.2')
+   const state = await freshRuntime()
+   assert.equal(state.noticeSeen(), false)
+   state.markNoticeSeen()
+-  assert.equal(storage.get(state.NOTICE_KEY), '1.3.2')
++  assert.equal(storage.get(state.NOTICE_KEY), '3.3.0')
+   storage.set(legacy, '1.1.2')
+   const reloaded = await freshRuntime()
+   assert.equal(reloaded.noticeSeen(), true)
+   assert.equal(reloaded.noticeSeen('1.1.2'), true)
+   assert.equal(reloaded.noticeSeen('1.3'), true)
+-  assert.equal(reloaded.noticeSeen('1.3.3'), false)
++  assert.equal(reloaded.noticeSeen('3.3.1'), false)
+   reloaded.markNoticeSeen('1.1.2')
+-  assert.equal(storage.get(state.NOTICE_KEY), '1.3.2')
++  assert.equal(storage.get(state.NOTICE_KEY), '3.3.0')
+ })
+ 
+ test('an already acknowledged later legacy version migrates without downgrading', async () => {
+   storage.clear()
+-  storage.set(legacy, '1.10.0')
++  storage.set(legacy, '3.10.0')
+   const state = await freshRuntime()
+   assert.equal(state.noticeSeen(), true)
+   state.markNoticeSeen()
+-  assert.equal(storage.get(state.NOTICE_KEY), '1.10.0')
++  assert.equal(storage.get(state.NOTICE_KEY), '3.10.0')
+   storage.set(legacy, '1.1.2')
+   const reloaded = await freshRuntime()
+-  assert.equal(reloaded.noticeSeen('1.9.0'), true)
+-  assert.equal(reloaded.noticeSeen('1.10.1'), false)
++  assert.equal(reloaded.noticeSeen('3.9.0'), true)
++  assert.equal(reloaded.noticeSeen('3.10.1'), false)
+ })
+ 
+ test('invalid legacy marker cannot accidentally suppress the new notice', async () => {
