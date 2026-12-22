@@ -12,6 +12,7 @@ KEEP = {
     'src/components/base/Signature.module.css',
     'src/components/base/Signature.module.css.d.ts',
     'src/components/session/ContextPanel.tsx',
+    'src/components/session/ContextPanel.module.css',
     'src/services/chat/compaction.ts',
     'src/services/chat/history/toArchive.ts',
 }
@@ -79,6 +80,9 @@ def integrate(root, upstream):
         if (root / p).read_bytes() != data:
             raise RuntimeError(f'Protected module changed: {p}')
     current = (root / STORE).read_text()
+    favorite = 'export const openFavoriteAt'
+    jump = 'export const consumeJumpTarget'
+    assert span(current, favorite, jump) == span(store, favorite, jump)
     assert current[current.index(MANUAL):] == store[store.index(MANUAL):]
     assert span(current, AUTO, AFTER_AUTO) == span(store, AUTO, AFTER_AUTO)
     assert span((root / BACKUP).read_text(), EXPORT, IMPORT) == span(backup, EXPORT, IMPORT)

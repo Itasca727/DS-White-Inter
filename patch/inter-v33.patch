@@ -268,8 +268,25 @@
    settingsAutoCompact: '自动压缩上下文',
 --- a/src/services/api/client.ts
 +++ b/src/services/api/client.ts
-@@ -369,7 +369,8 @@
-   const settings = useSettings.getState()
+@@ -172,6 +172,10 @@
+   body: CreateMessageRequest,
+   signal: AbortSignal
+ ): AsyncGenerator<MessageStreamEvent> {
++  // A source switch clears the old key. Never reuse it for a later batch.
++  if (apiKey !== (useSettings.getState().apiKey ?? '')) {
++    throw new ApiError('protocol', 'API 连接已变更，请重试')
++  }
+   if (resolveApiProtocol() === 'openai') {
+     yield* streamOpenAi(apiKey, body, signal)
+     return
+@@ -365,11 +369,13 @@
+   body: CreateMessageRequest,
+   signal: AbortSignal
+ ): AsyncGenerator<MessageStreamEvent> {
++  // Capture the endpoint before awaiting local image reads.
++  const settings = useSettings.getState()
+   const messages = await toOpenAiMessages(body)
+-  const settings = useSettings.getState()
    const ark = settings.apiSource === 'ark'
    const payload: Record<string, unknown> = {
 -    model: body.model,
@@ -278,6 +295,15 @@
      messages,
      ...temperatureFields(body.temperature, body.thinking.type === 'enabled' || (ark && arkAlwaysThinks(body.model))),
      ...(ark ? arkThinkingFields(body.model, body.thinking) : {}),
+@@ -379,7 +385,7 @@
+   if (settings.apiSource === 'siliconflow') {
+     payload.enable_thinking = body.thinking.type === 'enabled'
+   }
+-  const response = await request(`${resolveApiBase()}/chat/completions`, {
++  const response = await request(`${resolveApiBase(settings)}/chat/completions`, {
+     method: 'POST',
+     headers: {
+       Authorization: `Bearer ${apiKey}`,
 --- a/src/services/chat/backup.ts
 +++ b/src/services/chat/backup.ts
 @@ -85,6 +85,8 @@
