@@ -76,7 +76,12 @@ def integrate(root, upstream):
                 dest.write_bytes(f.read_bytes())
     subprocess.run(['git', 'apply', '--whitespace=nowarn', str(HERE / 'inter-v33.patch')],
                    cwd=root, check=True)
-    for p, data in original.items():
+    # The thinking update is restricted to controls, model metadata and transport.
+    frozen = {p: (root / p).read_bytes() for p in (STORE, BACKUP, SETTINGS,
+              'src/services/chat/context.ts', 'src/services/chat/reply.ts')}
+    subprocess.run(['git', 'apply', '--whitespace=error', str(HERE / 'thinking.patch')],
+                   cwd=root, check=True)
+    for p, data in {**original, **frozen}.items():
         if (root / p).read_bytes() != data:
             raise RuntimeError(f'Protected module changed: {p}')
     current = (root / STORE).read_text()
@@ -86,7 +91,7 @@ def integrate(root, upstream):
     assert current[current.index(MANUAL):] == store[store.index(MANUAL):]
     assert span(current, AUTO, AFTER_AUTO) == span(store, AUTO, AFTER_AUTO)
     assert span((root / BACKUP).read_text(), EXPORT, IMPORT) == span(backup, EXPORT, IMPORT)
-    print('Inter 3.3 integrated. Compression, estimates, favorites and exports verified.')
+    print('Inter 3.3.1 integrated. Compression, estimates, favorites and exports verified.')
 
 
 if __name__ == '__main__':

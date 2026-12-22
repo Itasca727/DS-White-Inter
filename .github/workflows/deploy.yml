@@ -1,7 +1,7 @@
 name: Build and deploy WHITE Inter
 on:
   push:
-    branches: [main, inter-v3.3-upstream]
+    branches: [main, inter-v3.3.1-thinking]
   workflow_dispatch:
 permissions:
   contents: read
