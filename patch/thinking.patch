@@ -1,0 +1,656 @@
+diff --git a/public/sw.js b/public/sw.js
+index cd1afe2..5bceefb 100644
+--- a/public/sw.js
++++ b/public/sw.js
+@@ -1,6 +1,6 @@
+ /* WHITE PWA shell cache. API requests are never cached; only same-origin app assets. */
+ const PREFIX = 'white-inter-pwa-'
+-const CACHE = PREFIX + 'inter-v3.3'
++const CACHE = PREFIX + 'inter-v3.3.1'
+ const SHELL = [
+   './',
+   './index.html',
+diff --git a/src/components/about/AboutPage.tsx b/src/components/about/AboutPage.tsx
+index 0962e36..ebb4f49 100644
+--- a/src/components/about/AboutPage.tsx
++++ b/src/components/about/AboutPage.tsx
+@@ -104,7 +104,7 @@ export const AboutPage = () => {
+         <div ref={bodyRef} className={styles.body}>
+           <div className={styles.hero}>
+             <Signature width={132} motion="still" alt={t('appName')} />
+-            <div className={styles.version}>WHITE Inter · V3.3</div>
++            <div className={styles.version}>WHITE Inter · V3.3.1</div>
+           </div>
+ 
+           <section className={clsx(styles.card, 'white-glass')}>
+diff --git a/src/components/chatInput/ChatInput.module.css b/src/components/chatInput/ChatInput.module.css
+index 43188a9..97d3f0e 100644
+--- a/src/components/chatInput/ChatInput.module.css
++++ b/src/components/chatInput/ChatInput.module.css
+@@ -458,3 +458,15 @@
+   background: var(--dsw-specific-selector);
+   color: var(--white-icon-active);
+ }
++
++/* Third-party connections have no search toggle. Use that space for a visible state. */
++@container (min-width: 260px) {
++  .toggles .toggle[data-provider-thinking] {
++    width: auto;
++    padding-inline: 6px;
++  }
++  .toggles .toggle[data-provider-thinking] .toggleLabel {
++    display: inline;
++    font-size: 12px;
++  }
++}
+diff --git a/src/components/chatInput/ChatInput.tsx b/src/components/chatInput/ChatInput.tsx
+index e9b6764..21ed022 100644
+--- a/src/components/chatInput/ChatInput.tsx
++++ b/src/components/chatInput/ChatInput.tsx
+@@ -12,7 +12,9 @@ import {
+   IconThinkOutline14,
+ } from '../base/icons.js'
+ import { resolveApiProtocol, setSearch, setThinking, useSettings } from '../../services/settings.js'
+-import { arkAlwaysThinks } from '../../services/api/arkThinking.js'
++import { active, canToggle } from '../../services/api/thinking.js'
++import { refreshReasoningCatalog } from '../../services/models.js'
++import { thinkingFormat } from '../../services/settings.js'
+ import { supportsVision } from '../../services/modelCapabilities.js'
+ import { useIsMobile } from '../../app/viewport.js'
+ import { sendMessage, stopReply, useChatStore } from '../../services/chat/store.js'
+@@ -70,12 +72,12 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+   const model = useSettings((state) => state.model)
+   const apiSource = useSettings((state) => state.apiSource)
+   const openAi = useSettings((state) => resolveApiProtocol(state) === 'openai')
+-  const arkFixedThinking = apiSource === 'ark' && arkAlwaysThinks(model)
+-  const canThink = !openAi || apiSource === 'siliconflow' || (apiSource === 'ark' && !arkFixedThinking)
+-  const thinkingActive = arkFixedThinking || (canThink && thinking)
+-  const thinkingTooltip = arkFixedThinking
+-    ? t('arkAlwaysThinkingTooltip')
+-    : canThink ? t('deactivatedThinkTooltip') : t('openAiNoThinkTooltip')
++  useEffect(() => { if (apiSource === 'openrouter') refreshReasoningCatalog() }, [apiSource])
++  const mode = useSettings(thinkingFormat)
++  const thinkingActive = active(mode, thinking)
++  const hint = mode === 'always' ? 'thinkingAlways' : mode === 'never' ? 'thinkingNever'
++    : mode === 'default' ? 'thinkingConfigure' : 'deactivatedThinkTooltip'
++  const thinkingTooltip = t(hint)
+   // 只有 DeepSeek 官方的 Pro 模型有这些限制；其他模型按各自能力处理
+   const proModel = !openAi && model === 'deepseek-v4-pro'
+   // 纯文本模型（如 DeepSeek-V3.2）不发送图片；DeepSeek 官方仍按 Pro 特殊处理
+@@ -113,7 +115,7 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+     const observer = new ResizeObserver(updateLabels)
+     observer.observe(toggles)
+     return () => observer.disconnect()
+-  }, [t, apiSource, model])
++  }, [t, apiSource, model, mode])
+ 
+   const acceptFiles = (files: File[]) => {
+     if (files.length === 0 || useChatStore.getState().importingHistory || !ensureApiKey()) {
+@@ -307,13 +309,21 @@ const Input = ({ sessionId }: { sessionId: string | null }) => {
+               type="button"
+               className={clsx(styles.toggle, thinkingActive && styles.selected)}
+               data-thinking-toggle
++              data-provider-thinking={openAi || undefined}
+               aria-label={t('thinkingSwitch')}
+               aria-pressed={thinkingActive}
+-              disabled={!canThink}
+-              onClick={() => setThinking(!thinking)}
++              aria-disabled={mode === 'always' || mode === 'never'}
++              title={thinkingTooltip}
++              onClick={() => {
++                if (canToggle(mode)) setThinking(!thinking)
++                else if (mode === 'default') openSettings('data')
++                else showToast(thinkingTooltip)
++              }}
+             >
+               <IconThinkOutline14 />
+-              <span className={styles.toggleLabel}>{t('thinkingSwitch')}</span>
++              <span className={styles.toggleLabel}>{t(mode === 'always' ? 'thinkingFixedLabel' :
++                mode === 'never' ? 'thinkingOffLabel' : mode === 'default' ? 'thinkingSetupLabel' :
++                  openAi ? (thinkingActive ? 'thinkingOn' : 'thinkingOff') : 'thinkingSwitch')}</span>
+             </button>
+           </Tooltip>
+           {openAi ? null : (
+diff --git a/src/components/session/TemperatureControl.tsx b/src/components/session/TemperatureControl.tsx
+index 10302e3..4945d8b 100644
+--- a/src/components/session/TemperatureControl.tsx
++++ b/src/components/session/TemperatureControl.tsx
+@@ -8,7 +8,8 @@ import {
+   normalizeTemperature,
+ } from '../../services/chat/temperature.js'
+ import type { Session } from '../../services/chat/types.js'
+-import { arkAlwaysThinks } from '../../services/api/arkThinking.js'
++import { active } from '../../services/api/thinking.js'
++import { thinkingFormat } from '../../services/settings.js'
+ import { useSettings } from '../../services/settings.js'
+ import { IconButton } from '../base/IconButton.js'
+ import { IconRefreshOutline16, IconSlidersOutline20 } from '../base/icons.js'
+@@ -17,7 +18,7 @@ import styles from './TemperatureControl.module.css'
+ export const TemperatureControl = ({ session, mobile }: { session: Session; mobile?: boolean }) => {
+   const t = useTranslate()
+   const thinking = useSettings(
+-    (state) => state.thinking || (state.apiSource === 'ark' && arkAlwaysThinks(state.model))
++    (state) => active(thinkingFormat(state), state.thinking)
+   )
+   const importing = useChatStore((state) => state.importingHistory)
+   const disabled = thinking || importing
+diff --git a/src/components/settings/ApiEndpointField.tsx b/src/components/settings/ApiEndpointField.tsx
+index 9317013..e9f4cdb 100644
+--- a/src/components/settings/ApiEndpointField.tsx
++++ b/src/components/settings/ApiEndpointField.tsx
+@@ -1,3 +1,5 @@
++import { formats, profileKey, type Format } from '../../services/api/thinking.js'
++import { automaticFormat, resolveApiProtocol, setThinkingFormat, thinkingFormat } from '../../services/settings.js'
+ import { manualModel } from '../../services/settings.js'
+ import { type ReactNode, useEffect, useState } from 'react'
+ import { useTranslate } from '../../i18n/index.js'
+@@ -176,6 +178,7 @@ export const ApiEndpointField = ({
+           ) : null}
+         </div>
+       </div>
++      <ThinkingSetting />
+       {keyField}
+       {source !== 'deepseek' && source !== 'custom' && !manualModel(source) ? (
+         <div className={styles.cell}>
+@@ -185,3 +188,36 @@ export const ApiEndpointField = ({
+     </>
+   )
+ }
++
++function ThinkingSetting() {
++  const s = useSettings()
++  const t = useTranslate()
++  if (!s.model.trim() || resolveApiProtocol(s) === 'deepseek') return null
++  const detected = automaticFormat(s)
++  const mode = thinkingFormat(s)
++  const labels: Record<Format,string> = {
++    boolean: 'enable_thinking',
++    type: 'thinking.type',
++    router: 'OpenRouter · reasoning',
++    adaptive: 'thinking.type · adaptive',
++    effort: 'reasoning_effort',
++    template: 'chat_template_kwargs',
++    default: t('thinkingOmit'),
++    always: t('thinkingFixedLabel'),
++    never: t('thinkingOffLabel'),
++  }
++  return <div className={styles.cell}>
++    <div className={styles.apiKey}>
++      <div className={styles.label}>{t('thinkingFormat')}</div>
++      {detected !== 'always' && <Select<Format | 'auto'>
++        ariaLabel={t('thinkingFormat')}
++        value={s.thinkingFormats[profileKey(s)] ?? 'auto'}
++        options={[{value:'auto',label:t('thinkingAuto') + ' · ' + labels[detected]},
++          ...formats.map(value=>({value,label:labels[value]}))]}
++        onChange={setThinkingFormat}
++      />}
++      <div className={styles.description}>{t(mode==='always'?'thinkingAlways':mode==='never'?'thinkingNever':
++        mode==='default'?'thinkingDefaultHelp':'thinkingFormatHelp')}</div>
++    </div>
++  </div>
++}
+diff --git a/src/i18n/en.ts b/src/i18n/en.ts
+index abae867..eacedcb 100644
+--- a/src/i18n/en.ts
++++ b/src/i18n/en.ts
+@@ -363,6 +363,20 @@ export const en = {
+   uploadRetry: '{message}. Click to retry',
+   chatInputPlaceholderChat: 'Enter a message',
+   deactivatedThinkTooltip: 'Think before responding to solve reasoning problems',
++  thinkingIgnored: 'Reasoning was returned despite the off setting. Check the model and parameter format.',
++  thinkingAlways: 'This model always reasons.',
++  thinkingNever: 'This model does not support reasoning.',
++  thinkingConfigure: 'Choose a reasoning format in Data settings.',
++  thinkingFixedLabel: 'Always on',
++  thinkingOffLabel: 'Unavailable',
++  thinkingSetupLabel: 'Configure',
++  thinkingOmit: 'Provider default',
++  thinkingFormat: 'Reasoning format',
++  thinkingAuto: 'Auto',
++  thinkingDefaultHelp: 'No reasoning parameter is sent. Choose the format specified by your provider.',
++  thinkingFormatHelp: 'Use the composer to turn thinking on or off. This format applies to this provider and model only.',
++  thinkingOn: 'Think · On',
++  thinkingOff: 'Think · Off',
+   thinkingSwitch: 'DeepThink',
+   modelSwitch: 'Switch model',
+   deactivatedSearchTooltip: 'Search the web when necessary',
+diff --git a/src/i18n/zh.ts b/src/i18n/zh.ts
+index d08598d..af538a7 100644
+--- a/src/i18n/zh.ts
++++ b/src/i18n/zh.ts
+@@ -355,6 +355,20 @@ export const zh = {
+   uploadRetry: '{message}，点击重试',
+   chatInputPlaceholderChat: '我在。',
+   deactivatedThinkTooltip: '先思考后回答，解决推理问题',
++  thinkingIgnored: '模型仍返回了思考内容，请检查模型限制和思考参数。',
++  thinkingAlways: '该模型始终思考，无法关闭。',
++  thinkingNever: '该模型不支持深度思考。',
++  thinkingConfigure: '在数据管理中选择该模型的思考参数。',
++  thinkingFixedLabel: '始终思考',
++  thinkingOffLabel: '不支持思考',
++  thinkingSetupLabel: '配置思考',
++  thinkingOmit: '跟随平台默认',
++  thinkingFormat: '思考参数',
++  thinkingAuto: '自动',
++  thinkingDefaultHelp: '当前未发送思考参数。请按服务商文档为这个模型选择参数格式。',
++  thinkingFormatHelp: '在输入框旁开关深度思考。参数格式仅用于当前来源和模型。',
++  thinkingOn: '思考 · 开',
++  thinkingOff: '思考 · 关',
+   thinkingSwitch: '深度思考',
+   modelSwitch: '切换模型',
+   deactivatedSearchTooltip: '按需搜索网页',
+diff --git a/src/services/api/client.ts b/src/services/api/client.ts
+index 5186e03..f1ed09b 100644
+--- a/src/services/api/client.ts
++++ b/src/services/api/client.ts
+@@ -3,7 +3,9 @@ import { loadFile } from '../chat/db.js'
+ import { temperatureFields } from '../chat/temperature.js'
+ import { toSupportedImage } from '../imageFormat.js'
+ import { resolveApiBase, resolveApiProtocol, useSettings } from '../settings.js'
+-import { arkAlwaysThinks, arkThinkingFields } from './arkThinking.js'
++import { active, canToggle, fields } from './thinking.js'
++import { thinkingFormat } from '../settings.js'
++import { showToast } from '../../components/base/toastState.js'
+ import { readMessageEvent } from './parseEvent.js'
+ import { readServerSentEvents } from './sse.js'
+ import type {
+@@ -372,19 +374,17 @@ async function* streamOpenAi(
+   // Capture the endpoint before awaiting local image reads.
+   const settings = useSettings.getState()
+   const messages = await toOpenAiMessages(body)
+-  const ark = settings.apiSource === 'ark'
++  const mode = thinkingFormat(settings)
++  const enabled = active(mode, body.thinking.type === 'enabled')
++  let warnIfIgnored = canToggle(mode) && !enabled
+   const payload: Record<string, unknown> = {
+     // Provider model IDs belong to the active connection, including internal summaries.
+     model: settings.model,
+     messages,
+-    ...temperatureFields(body.temperature, body.thinking.type === 'enabled' || (ark && arkAlwaysThinks(body.model))),
+-    ...(ark ? arkThinkingFields(body.model, body.thinking) : {}),
++    ...temperatureFields(body.temperature, enabled),
++    ...fields(mode, enabled),
+     stream: true,
+   }
+-  // 硅基流动用 enable_thinking 在推理 / 非推理模式之间切换
+-  if (settings.apiSource === 'siliconflow') {
+-    payload.enable_thinking = body.thinking.type === 'enabled'
+-  }
+   const response = await request(`${resolveApiBase(settings)}/chat/completions`, {
+     method: 'POST',
+     headers: {
+@@ -481,6 +481,10 @@ async function* streamOpenAi(
+           ? delta.reasoning
+           : ''
+     if (reasoning) {
++      if (warnIfIgnored) {
++        warnIfIgnored = false
++        showToast(translate('thinkingIgnored'))
++      }
+       if (currentKind !== 'thinking') {
+         for (const event of openBlock('thinking')) {
+           yield event
+diff --git a/src/services/api/thinking.ts b/src/services/api/thinking.ts
+new file mode 100644
+index 0000000..6a27b7f
+--- /dev/null
++++ b/src/services/api/thinking.ts
+@@ -0,0 +1,154 @@
++import type { ApiSource } from '../settings.js'
++
++export const formats = [
++  'boolean',
++  'type',
++  'router',
++  'effort',
++  'adaptive',
++  'template',
++  'default',
++  'always',
++  'never',
++] as const
++export type Format = (typeof formats)[number]
++type Profile = { apiSource: ApiSource; apiBaseUrl: string; model: string }
++export type RouterModes = Record<string, 'router' | 'always' | 'never'>
++export type Preferences = Record<string, Format>
++
++export function profileKey(s: Profile) {
++  let endpoint = ''
++  if (s.apiSource === 'custom') {
++    try {
++      const url = new URL(s.apiBaseUrl)
++      endpoint = url.origin + url.pathname.replace(/\/+$/, '')
++    } catch {
++      endpoint = 'invalid'
++    }
++  }
++  return JSON.stringify([s.apiSource, endpoint, s.model.trim()])
++}
++
++export function readPreferences(raw: string | null): Preferences {
++  try {
++    const entries = JSON.parse(raw || '{}')
++    return Object.fromEntries(
++      Object.entries(entries).filter(([, v]) => formats.includes(v as Format))
++    ) as Preferences
++  } catch {
++    return {}
++  }
++}
++
++// Only keep capability flags from /models. Never store account data or raw responses.
++export function routerModes(body: unknown): RouterModes {
++  const modes: RouterModes = Object.create(null)
++  if (!body || typeof body !== 'object' || !('data' in body) || !Array.isArray(body.data))
++    return modes
++  for (const m of body.data) {
++    if (!m || typeof m.id !== 'string' || !m.id) continue
++    if (m.reasoning?.mandatory === true) modes[m.id] = 'always'
++    else if (
++      m.reasoning?.mandatory === false ||
++      (Array.isArray(m.supported_parameters) && m.supported_parameters.includes('reasoning'))
++    )
++      modes[m.id] = 'router'
++    else if (
++      Array.isArray(m.supported_parameters) &&
++      !m.reasoning &&
++      !m.supported_parameters.includes('include_reasoning')
++    )
++      modes[m.id] = 'never'
++  }
++  return modes
++}
++
++function sourceFor(s: Profile): ApiSource {
++  if (s.apiSource !== 'custom') return s.apiSource
++  try {
++    const host = new URL(s.apiBaseUrl).hostname
++    if (/^dashscope(-intl|-us)?\.aliyuncs\.com$/.test(host) || host.endsWith('.maas.aliyuncs.com'))
++      return 'dashscope'
++    if (host === 'openrouter.ai') return 'openrouter'
++    if (host === 'tokenhub.tencentmaas.com') return 'tencent'
++    if (/^api\.siliconflow\.(cn|com)$/.test(host)) return 'siliconflow'
++    if (/^ark\.[a-z0-9-]+\.volces\.com$/.test(host)) return 'ark'
++  } catch {
++    /* The endpoint is still being edited. */
++  }
++  return 'custom'
++}
++
++export function detect(s: Profile, modes: RouterModes, arkFixed: boolean): Format {
++  const source = sourceFor(s),
++    id = s.model.trim().toLowerCase(),
++    name = id.split('/').at(-1) || ''
++  if (!id) return 'default'
++  if (source === 'deepseek') return 'type'
++  if (source === 'openrouter' && Object.hasOwn(modes, s.model)) return modes[s.model]
++  if (source === 'ark' && arkFixed) return 'always'
++  if (
++    /^(deepseek-r1(?:$|[-:])|qwq-|qvq-|o[13](?:-|$))/.test(name) ||
++    (!name.includes('non-thinking') && /[-_]thinking(?:-|$)/.test(name))
++  )
++    return 'always'
++  if (
++    /^(gpt-4o|gpt-4\.1|deepseek-v3(?:$|-0324)|qwen2\.5|qwen3-.*-instruct|.*-non-thinking)(?:-|$)/.test(
++      name
++    )
++  )
++    return 'never'
++  if (source === 'dashscope' || source === 'tencent') {
++    if (
++      /^(glm-5\.[34]|kimi-k2\.7-code|minimax-m2\.|minimax-m3\.1-flash|minimax-m4|step-3\.7-flash|step-5(?:-|$))/.test(
++        name
++      )
++    )
++      return 'always'
++    if (source === 'tencent' && /^kimi-k3/.test(name)) return 'always'
++    if (
++      source === 'dashscope' &&
++      /^(kimi\/kimi-k3|qwen3\.7-max-(preview|2026-05-17)|qwen3\.8-2\.4t-a95b)/.test(id)
++    )
++      return 'always'
++    if (name === 'minimax-m3') return 'adaptive'
++    if (source === 'tencent')
++      return /^(hy[34]|deepseek-v4|glm-5\.2|kimi-k2\.6)/.test(name) ? 'type' : 'default'
++    if (name === 'qwen3.8-omni-flash') return 'effort'
++    // Bailian Chat Completions uses a top-level boolean, including dated Flash IDs.
++    if (
++      /^(deepseek-v(4|3\.[12])|qwen[34]|qwen-(plus|flash|turbo)|kimi-k[23]|glm-5|ling-3|xing4)/.test(
++        name
++      )
++    )
++      return 'boolean'
++    return 'default'
++  }
++  if (source === 'siliconflow') return 'boolean'
++  if (source === 'ark') return 'type'
++  if (source === 'openrouter')
++    return /^(deepseek-v4|qwen3|gpt-5\.[1-5])/.test(name) ? 'router' : 'default'
++  return 'default'
++}
++
++export const canToggle = (mode: Format) => !['always', 'never', 'default'].includes(mode)
++export const active = (mode: Format, on: boolean) => mode === 'always' || (canToggle(mode) && on)
++export function fields(mode: Format, on: boolean) {
++  const type = on ? 'enabled' : 'disabled'
++  switch (mode) {
++    case 'boolean':
++      return { enable_thinking: on }
++    case 'type':
++      return { thinking: { type } }
++    case 'adaptive':
++      return { thinking: { type: on ? 'adaptive' : 'disabled' } }
++    case 'router':
++      return { reasoning: on ? { enabled: true } : { effort: 'none' } }
++    case 'effort':
++      return { reasoning_effort: on ? 'medium' : 'none' }
++    case 'template':
++      return { chat_template_kwargs: { enable_thinking: on } }
++    default:
++      return {}
++  }
++}
+diff --git a/src/services/models.ts b/src/services/models.ts
+index f5ddb6f..56b1ac4 100644
+--- a/src/services/models.ts
++++ b/src/services/models.ts
+@@ -1,4 +1,5 @@
+-import { manualModel } from './settings.js'
++import { routerModes } from './api/thinking.js'
++import { manualModel, setRouterModes } from './settings.js'
+ import { create } from 'zustand'
+ import { translate } from '../i18n/index.js'
+ import { request } from './api/client.js'
+@@ -72,7 +73,8 @@ export const useModels = create<ModelListState>((set, get) => ({
+         method: 'GET',
+         headers: { Authorization: `Bearer ${apiKey}` },
+       })
+-      const ids = asIds(await response.json())
++      const body = await response.json()
++      const ids = asIds(body)
+       // 来源或 Key 在请求途中变了：旧结果不再写回
+       if (currentKey() !== key) {
+         return
+@@ -81,6 +83,7 @@ export const useModels = create<ModelListState>((set, get) => ({
+         set({ ids, loading: false, error: translate('modelListEmpty'), loadedKey: key })
+         return
+       }
++      if (settings.apiSource === 'openrouter') setRouterModes(routerModes(body))
+       set({ ids, loading: false, error: null, loadedKey: key })
+       // 当前模型不在这个接口的列表里（或是工具/非对话模型）时，先选第一个对话模型
+       const chatGroups = groupModels(ids).filter((group) => group.key !== TOOLS_GROUP_KEY)
+@@ -105,3 +108,17 @@ export const useModels = create<ModelListState>((set, get) => ({
+     }
+   },
+ }))
++
++// Upgrade existing OpenRouter sessions without requiring the model picker to be opened.
++// Read the public catalog once per page, without a credential or a model-selection change.
++let catalog: Promise<void> | undefined
++export function refreshReasoningCatalog() {
++  if (useSettings.getState().apiSource !== 'openrouter') return
++  catalog ??= request('https://openrouter.ai/api/v1/models', { credentials: 'omit' })
++    .then(response => response.json())
++    .then(body => {
++      const modes = routerModes(body)
++      if (Object.keys(modes).length) setRouterModes(modes)
++    })
++    .catch(() => { catalog = undefined })
++}
+diff --git a/src/services/settings.ts b/src/services/settings.ts
+index cd99dcc..995a172 100644
+--- a/src/services/settings.ts
++++ b/src/services/settings.ts
+@@ -1,3 +1,5 @@
++import { arkAlwaysThinks } from './api/arkThinking.js'
++import { detect, profileKey, readPreferences, type Preferences, type Format, type RouterModes } from './api/thinking.js'
+ import { create } from 'zustand'
+ import type { TtsVoice } from './api/speech.js'
+ import { normalizeLocation, type UserLocation } from './location.js'
+@@ -49,6 +51,8 @@ type Settings = {
+   autoCompact: boolean
+   autoBackup: boolean
+   thinking: boolean
++  thinkingFormats: Preferences
++  routerModes: RouterModes
+   search: boolean
+   siderCollapsed: boolean
+ }
+@@ -221,6 +225,8 @@ export const useSettings = create<Settings>(() => {
+     autoCollapseThinking: read(KEYS.autoCollapseThinking) === 'true',
+     autoCompact: read(KEYS.autoCompact) === 'true',
+     autoBackup: read(KEYS.autoBackup) === 'true',
++    thinkingFormats: readPreferences(read('white-inter:thinking-formats')),
++    routerModes: readPreferences(read('white-inter:router-modes')) as RouterModes,
+     thinking: read(KEYS.thinking) === 'true',
+     search: read(KEYS.search) === 'true',
+     siderCollapsed: read(KEYS.siderCollapsed) === 'true',
+@@ -350,6 +356,29 @@ export const setModel = (model: string) => {
+   useSettings.setState({ model })
+ }
+ 
++export const automaticFormat = (s: Settings): Format =>
++  resolveApiProtocol(s) === 'deepseek' ? 'type' : detect(s, s.routerModes, arkAlwaysThinks(s.model))
++
++export const thinkingFormat = (s: Settings): Format => {
++  const auto = automaticFormat(s)
++  if (resolveApiProtocol(s) === 'deepseek' || auto === 'always') return auto
++  return s.thinkingFormats[profileKey(s)] ?? auto
++}
++
++export const setThinkingFormat = (value: Format | 'auto') => {
++  const s = useSettings.getState()
++  const next = { ...s.thinkingFormats }
++  if (value === 'auto') delete next[profileKey(s)]
++  else next[profileKey(s)] = value
++  write('white-inter:thinking-formats', JSON.stringify(next))
++  useSettings.setState({ thinkingFormats: next })
++}
++
++export const setRouterModes = (modes: RouterModes) => {
++  write('white-inter:router-modes', JSON.stringify(modes))
++  useSettings.setState({ routerModes: modes })
++}
++
+ export const setThinking = (thinking: boolean) => {
+   write(KEYS.thinking, String(thinking))
+   useSettings.setState({ thinking })
+diff --git a/tests/providerThinking.test.mjs b/tests/providerThinking.test.mjs
+new file mode 100644
+index 0000000..456b0ac
+--- /dev/null
++++ b/tests/providerThinking.test.mjs
+@@ -0,0 +1,93 @@
++import test from 'node:test'
++import assert from 'node:assert/strict'
++import {
++  detect,
++  active,
++  fields,
++  routerModes,
++  profileKey,
++  readPreferences,
++  canToggle,
++} from '../src/services/api/thinking.ts'
++
++const mode = (apiSource, model, apiBaseUrl = '') =>
++  detect({ apiSource, model, apiBaseUrl }, {}, false)
++for (const model of [
++  'deepseek-v4.1-flash-1017',
++  'deepseek-v4.1-flash-1214',
++  'deepseek-v4-pro',
++  'qwen3.6-plus',
++  'kimi-k2.6',
++  'glm-5.2',
++]) {
++  test(
++    'Bailian ' + model + ' sends an explicit false even when the provider defaults to thinking',
++    () => {
++      const m = mode('dashscope', model)
++      for (const on of [true, false]) assert.deepEqual(fields(m, on), { enable_thinking: on })
++    }
++  )
++}
++test('OpenRouter metadata controls mandatory and optional models independently', () => {
++  const modes = routerModes({
++    data: [
++      { id: 'x', reasoning: { mandatory: true }, supported_parameters: ['reasoning'] },
++      { id: 'y', reasoning: { mandatory: false } },
++      { id: 'z', supported_parameters: ['temperature'] },
++      null,
++    ],
++  })
++  const pick = (model) => detect({ apiSource: 'openrouter', model }, modes, false)
++  assert.equal(pick('x'), 'always')
++  assert.equal(pick('z'), 'never')
++  assert.deepEqual(fields(pick('y'), false), { reasoning: { effort: 'none' } })
++  assert.deepEqual(fields(pick('y'), true), { reasoning: { enabled: true } })
++})
++test('fixed models cannot receive a rejected off parameter', () => {
++  for (const [api, model] of [
++    ['dashscope', 'glm-5.4'],
++    ['dashscope', 'kimi/kimi-k3'],
++    ['tencent', 'kimi-k3'],
++    ['tencent', 'glm-5.3-flash'],
++    ['siliconflow', 'deepseek-ai/DeepSeek-R1'],
++    ['dashscope', 'qwen3.7-max-preview'],
++  ]) {
++    const m = mode(api, model)
++    assert(!canToggle(m))
++    assert(active(m, false))
++    assert.deepEqual(fields(m, false), {})
++  }
++  assert.equal(mode('dashscope', 'kimi-k3'), 'boolean')
++  assert.equal(detect({ apiSource: 'ark', model: 'glm-5-4-261123' }, {}, true), 'always')
++})
++test('native protocols, adaptive models and temperature gating', () => {
++  for (const s of ['deepseek', 'ark', 'tencent'])
++    assert.deepEqual(fields(mode(s, 'deepseek-v4-pro'), false), { thinking: { type: 'disabled' } })
++  assert.deepEqual(fields(mode('tencent', 'minimax-m3'), true), { thinking: { type: 'adaptive' } })
++  assert.deepEqual(fields(mode('siliconflow', 'Pro/deepseek-ai/DeepSeek-V3.2'), true), {
++    enable_thinking: true,
++  })
++  assert(!active('never', true))
++  assert(!active('default', true))
++  assert(active('boolean', true))
++  assert(!active('boolean', false))
++})
++test('unrecognized endpoints omit flags until configured, including after malformed storage', () => {
++  assert.deepEqual(fields(mode('custom', 'new-id', 'https://mock.invalid/v1'), true), {})
++  assert.deepEqual(readPreferences('bad'), {})
++  assert.deepEqual(readPreferences('{"a":"template","b":"bogus"}'), { a: 'template' })
++  assert.deepEqual(fields('template', false), { chat_template_kwargs: { enable_thinking: false } })
++  assert.deepEqual(fields('effort', false), { reasoning_effort: 'none' })
++  const prof = {
++    apiSource: 'custom',
++    model: 'id',
++    apiBaseUrl: 'https://user:pass@mock.invalid/v1/?key=secret',
++  }
++  assert(!/pass|secret/.test(profileKey(prof)))
++  assert.notEqual(profileKey(prof), profileKey({ ...prof, model: 'other' }))
++  assert.notEqual(profileKey(prof), profileKey({ ...prof, apiBaseUrl: 'https://other.invalid/v1' }))
++  assert.equal(
++    mode('custom', 'deepseek-v4.1-flash-1017', 'https://dashscope.aliyuncs.com/compatible-mode/v1'),
++    'boolean'
++  )
++})

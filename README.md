@@ -1,6 +1,13 @@
-# WHITE Inter 3.3
+# WHITE Inter 3.3.1
 
 构建从 [WHITE 的固定版本](https://github.com/christinemal721-spec/DS-WHITE/commit/953d2ff0b7e1d3e0c0bee0a6ab1a1937da081ac0) 开始，依次应用 Min V3 和 Inter 3.2.1，再从 [WHITE 12 月 21 日的提交](https://github.com/christinemal721-spec/DS-WHITE/commit/158a9b0593844641337d8dc9f0628cb0e6a3fe1a) 接入新功能。三个来源的提交编号均固定在部署工作流中。构建保留原项目许可证与署名。
+
+## 深度思考
+
+- 在聊天输入框旁点击思考按钮。开关沿用原来的全局设置，手机上第三方模型会显示开或关。百炼 deepseek-v4.1-flash-1017 关闭时明确发送 `enable_thinking: false`。
+- 设置 → 数据管理 → 思考参数可为当前来源、地址和模型选择兼容格式。未知协议默认不传参数。自定义模型请按服务商文档选择格式。可恢复自动识别。
+- OpenRouter 会读取公开模型目录中的能力信息。已知强制思考或非思考模型不会发送开关参数。若关闭后接口仍返回思考片段，页面会提示，不会自动重发。隐藏思考文本不能证明已停止推理或计费。
+- 测试可运行 `node tests/thinking.cjs base/dist`，与升级测试共用 Playwright 环境。仅使用本地模拟接口。
 
 ## 使用新版
 
