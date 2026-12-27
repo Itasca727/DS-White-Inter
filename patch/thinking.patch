@@ -6,7 +6,7 @@ index cd1afe2..5bceefb 100644
  /* WHITE PWA shell cache. API requests are never cached; only same-origin app assets. */
  const PREFIX = 'white-inter-pwa-'
 -const CACHE = PREFIX + 'inter-v3.3'
-+const CACHE = PREFIX + 'inter-v3.3.1'
++const CACHE = PREFIX + 'inter-v3.3.1-favorites'
  const SHELL = [
    './',
    './index.html',

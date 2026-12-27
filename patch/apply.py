@@ -563,61 +563,84 @@ const loadGroups = (items:Favorite[],strict=false):GroupState=>{try{
 }catch(error){if(strict)throw error;return {folders:[],placements:[]}}}
 const loadState=(strict=false):FavoriteState=>{const items=loadItems(strict);return {items,...loadGroups(items,strict)}}
 export const useFavorites=create<FavoriteState>(()=>loadState())
-// Read current persisted data before every mutation, not a stale tab's snapshot.
+// Serialize the entire read-modify-write across same-origin tabs and frames.
+const LOCK = KEY + ':transaction'
+const locked = async <T>(fn:()=>T,write=true):Promise<T>=>{
+  if(!globalThis.navigator?.locks)throw new Error('当前浏览器不支持安全的收藏写入，请使用支持 Web Locks 的 HTTPS 浏览器')
+  return navigator.locks.request(LOCK,{mode:'exclusive'},async()=>{
+    // Let Chromium deliver localStorage updates to other renderers before handoff.
+    try{return fn()}finally{if(write)await new Promise<void>(resolve=>setTimeout(resolve,10))}
+  })
+}
 const latestState=()=>loadState(true)
-if(typeof window!=='undefined')window.addEventListener('storage',event=>{
-  if(event.storageArea!==localStorage||(event.key!==null&&event.key!==KEY&&event.key!==GROUP_KEY))return
-  try{useFavorites.setState(latestState())}catch{ /* preserve last readable state */ }
-})
+const refresh=()=>{void locked(()=>useFavorites.setState(latestState()),false).catch(()=>{ /* preserve last readable state */ })}
+if(typeof window!=='undefined'){
+  window.addEventListener('storage',event=>{
+    if(event.storageArea!==localStorage||(event.key!==null&&event.key!==KEY&&event.key!==GROUP_KEY))return
+    if(globalThis.navigator?.locks)refresh()
+    else try{useFavorites.setState(latestState())}catch{ /* read-only fallback */ }
+  })
+  refresh()
+}
 const groupPart=(s:FavoriteState):GroupState=>({folders:s.folders,placements:s.placements})
 const commit=(next:FavoriteState,writeItems:boolean,writeGroups:boolean)=>{
   // Write group metadata first; if updating the legacy array fails, restore previous metadata.
+  // Serialize both values before touching storage. Rollback is inside the same lock.
   const old=writeGroups?localStorage.getItem(GROUP_KEY):null
-  if(writeGroups)localStorage.setItem(GROUP_KEY,JSON.stringify(groupPart(next)))
-  try{if(writeItems)localStorage.setItem(KEY,JSON.stringify(next.items))}
-  catch(error){if(writeGroups){try{if(old===null)localStorage.removeItem(GROUP_KEY);else localStorage.setItem(GROUP_KEY,old)}catch{ /* original favorites are still intact */ }}throw error}
+  const groups=writeGroups?JSON.stringify(groupPart(next)):null
+  const items=writeItems?JSON.stringify(next.items):null
+  if(groups!==null)localStorage.setItem(GROUP_KEY,groups)
+  try{if(items!==null)localStorage.setItem(KEY,items)}
+  catch(error){
+    if(groups!==null){try{if(old===null)localStorage.removeItem(GROUP_KEY);else localStorage.setItem(GROUP_KEY,old)}catch{
+      // Do not claim rollback succeeded when storage itself is unavailable.
+      throw new Error('收藏写入失败，分组回滚也失败；请保留备份并检查本机存储')
+    }}
+    throw error
+  }
   useFavorites.setState(next)
 }
-export const removeFavorite=(sessionId:string,messageId:string)=>{
-  const s=latestState(),key=keyOf({sessionId,messageId})
+const removeFrom=(s:FavoriteState,sessionId:string,messageId:string)=>{
+  const key=keyOf({sessionId,messageId})
   const placements=s.placements.filter(p=>keyOf(p)!==key)
   commit({...s,items:s.items.filter(x=>keyOf(x)!==key),placements},true,placements.length!==s.placements.length)
 }
-export const toggleFavorite=(sessionId:string,messageId:string,title:string,text:string)=>{
+export const removeFavorite=(sessionId:string,messageId:string)=>locked(()=>removeFrom(latestState(),sessionId,messageId))
+export const toggleFavorite=(sessionId:string,messageId:string,title:string,text:string)=>locked(()=>{
   const s=latestState(),key=keyOf({sessionId,messageId})
-  if(s.items.some(x=>keyOf(x)===key)){removeFavorite(sessionId,messageId);return false}
+  if(s.items.some(x=>keyOf(x)===key)){removeFrom(s,sessionId,messageId);return false}
   if(!text.trim())return false
   const placements=s.placements.filter(p=>keyOf(p)!==key)
   commit({...s,items:[{sessionId,messageId,title,text,savedAt:Date.now()},...s.items],placements},true,placements.length!==s.placements.length);return true
-}
+})
 const checkName=(name:string)=>{const n=name.trim();if(!n||n.length>80||n==='未分组')throw new Error('请输入 1–80 字的分组名称，不能使用“未分组”');return n}
 const newId=()=>crypto.randomUUID()
-export const createFavoriteFolder=(sessionId:string,title:string,name:string)=>{
+export const createFavoriteFolder=(sessionId:string,title:string,name:string)=>locked(()=>{
   const s=latestState(),n=checkName(name)
   if(s.folders.some(f=>f.sessionId===sessionId&&f.name===n))throw new Error('该分组已存在')
   const folder={id:newId(),sessionId,name:n,title}
   commit({...s,folders:[...s.folders,folder]},false,true);return folder.id
-}
-export const renameFavoriteFolder=(id:string,name:string)=>{
+})
+export const renameFavoriteFolder=(id:string,name:string)=>locked(()=>{
   const s=latestState(),folder=s.folders.find(f=>f.id===id),n=checkName(name)
   if(!folder)throw new Error('分组已不存在')
   if(s.folders.some(f=>f.id!==id&&f.sessionId===folder.sessionId&&f.name===n))throw new Error('该分组已存在')
   commit({...s,folders:s.folders.map(f=>f.id===id?{...f,name:n}:f)},false,true)
-}
-export const deleteFavoriteFolder=(id:string)=>{
+})
+export const deleteFavoriteFolder=(id:string)=>locked(()=>{
   const s=latestState()
   commit({...s,folders:s.folders.filter(f=>f.id!==id),placements:s.placements.filter(p=>p.groupId!==id)},false,true)
-}
-export const moveFavorites=(sessionId:string,messageIds:string[],groupId:string|null)=>{
+})
+export const moveFavorites=(sessionId:string,messageIds:string[],groupId:string|null)=>locked(()=>{
   const s=latestState()
   if(groupId!==null&&!s.folders.some(f=>f.id===groupId&&f.sessionId===sessionId))throw new Error('目标分组不存在')
   const ids=new Set(s.items.filter(x=>x.sessionId===sessionId&&messageIds.includes(x.messageId)).map(x=>x.messageId))
   const placements=s.placements.filter(p=>p.sessionId!==sessionId||!ids.has(p.messageId))
   if(groupId!==null)for(const messageId of ids)placements.push({sessionId,messageId,groupId})
   commit({...s,placements},false,true)
-}
-export const exportFavorites=()=>{const s=latestState();return JSON.stringify({version:2,items:s.items,...groupPart(s)},null,2)}
-export const importFavorites=(raw:string)=>{
+})
+export const exportFavorites=()=>locked(()=>{const s=latestState();return JSON.stringify({version:2,items:s.items,...groupPart(s)},null,2)},false)
+export const importFavorites=(raw:string)=>locked(()=>{
   const data=JSON.parse(raw)
   if(![1,2].includes(data?.version)||!Array.isArray(data.items)||!data.items.every(valid))throw new Error('收藏文件格式无效')
   if(data.version===2&&(!Array.isArray(data.folders)||!data.folders.every(validFolder)||!Array.isArray(data.placements)||!data.placements.every(validPlacement)))throw new Error('收藏分组文件格式无效')
@@ -641,7 +664,7 @@ export const importFavorites=(raw:string)=>{
   }
   commit({items:items.sort((a,b)=>b.savedAt-a.savedAt),folders,placements},true,data.version===2)
   return {added,skipped,total:items.length}
-}
+})
 ''',encoding='utf-8')
 p=root/'src/components/session/FavoritesDialog.tsx'
 assert p.is_file(), 'Expected Min favorites source'
@@ -669,18 +692,18 @@ export const FavoritesDialog=({onClose}:{onClose:()=>void})=>{
   const visible=needle?items.filter(matches):selectedGroup!==null?activeItems.filter(x=>groupOf(x)===selectedGroup):[]
   const resetSelection=()=>{setBulk(false);setSelected([]);setDestination('')}
   const navigate=(id:string|null,g:string|null)=>{setSessionId(id);setGroupId(g);setQuery('');resetSelection()}
-  const act=(fn:()=>void,success:string)=>{try{fn();setNotice(success)}catch(e){setNotice(e instanceof Error?e.message:'保存失败')}}
+  const act=async(fn:()=>Promise<unknown>,success:string)=>{try{await fn();setNotice(success)}catch(e){setNotice(e instanceof Error?e.message:'保存失败')}}
   const jump=async(item:Favorite)=>{setBusy(true);setNotice('');try{await openFavoriteAt(item.sessionId,item.messageId);onClose()}catch(e){setNotice(e instanceof Error?e.message:'无法跳转')}finally{setBusy(false)}}
   const actions={display:'flex',flexWrap:'wrap' as const,gap:8,alignItems:'center',paddingTop:8}
   const field={boxSizing:'border-box' as const,border:'1px solid var(--dsw-alias-border-l2)',borderRadius:8,padding:8,background:'var(--dsw-alias-bg-base)',color:'var(--dsw-alias-label-primary)',maxWidth:'100%'}
   const tile={...field,width:'100%',display:'flex',alignItems:'center',justifyContent:'space-between',gap:10,textAlign:'left' as const,cursor:'pointer',padding:12}
-  const addFolder=()=>{if(selectedSession===null)return;const name=window.prompt('新建分组名称');if(name===null)return;act(()=>{createFavoriteFolder(selectedSession,titleOf(selectedSession),name)},'分组已创建')}
+  const addFolder=()=>{if(selectedSession===null)return;const name=window.prompt('新建分组名称');if(name===null)return;act(()=>createFavoriteFolder(selectedSession,titleOf(selectedSession),name),'分组已创建')}
   const chosen=selected.filter(id=>visible.some(x=>x.sessionId===selectedSession&&x.messageId===id))
   return <Modal title="回复收藏夹" closable motion="sheet" onClose={onClose}>
     <div data-no-sheet-drag style={{display:'grid',gap:12,maxHeight:'65dvh',overflowY:'auto'}}>
       <input type="search" aria-label="搜索全部收藏" placeholder="搜索对话、分组或收藏内容" value={query} onChange={e=>{setQuery(e.target.value);resetSelection()}} style={{...field,width:'100%'}}/>
       <small>共 {items.length} 条收藏 · 仅存本机，不发送给 API</small>
-      <div style={actions}><Button size="s" variant="outlined" onClick={()=>{void Promise.resolve().then(()=>saveFile(new File([exportFavorites()],'white-favorites.json',{type:'application/json'}))).catch(e=>setNotice(e instanceof Error?e.message:'导出失败'))}}>导出收藏</Button><Button size="s" variant="outlined" onClick={()=>input.current?.click()}>合并导入收藏</Button><input ref={input} type="file" accept=".json,application/json" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void f.text().then(raw=>{const result=importFavorites(raw);setNotice(`合并完成：新增 ${result.added} 条，跳过重复 ${result.skipped} 条，现有 ${result.total} 条收藏`)}).catch(e=>setNotice(e instanceof Error?e.message:'导入失败'))}}/></div>
+      <div style={actions}><Button size="s" variant="outlined" onClick={()=>{void Promise.resolve().then(async()=>saveFile(new File([await exportFavorites()],'white-favorites.json',{type:'application/json'}))).catch(e=>setNotice(e instanceof Error?e.message:'导出失败'))}}>导出收藏</Button><Button size="s" variant="outlined" onClick={()=>input.current?.click()}>合并导入收藏</Button><input ref={input} type="file" accept=".json,application/json" hidden onChange={e=>{const f=e.target.files?.[0];e.target.value='';if(f)void f.text().then(async raw=>{const result=await importFavorites(raw);setNotice(`合并完成：新增 ${result.added} 条，跳过重复 ${result.skipped} 条，现有 ${result.total} 条收藏`)}).catch(e=>setNotice(e instanceof Error?e.message:'导入失败'))}}/></div>
       {notice&&<small role="status">{notice}</small>}
       {needle?<div style={actions}><strong>全部收藏搜索 · {visible.length} 条</strong><Button size="s" variant="outlined" onClick={()=>setQuery('')}>退出搜索</Button></div>:selectedSession===null?<>
         <strong>按对话查看</strong>
@@ -695,7 +718,7 @@ export const FavoritesDialog=({onClose}:{onClose:()=>void})=>{
           {sessionFolders.map(f=><div key={f.id} style={{display:'grid',gap:4}}><button type="button" style={tile} onClick={()=>navigate(selectedSession,f.id)}><span style={{overflowWrap:'anywhere'}}>▱ {f.name} · {activeItems.filter(x=>groupOf(x)===f.id).length} 条</span><span aria-hidden="true">›</span></button><div style={actions}><Button size="s" variant="outlined" onClick={()=>{const name=window.prompt('重命名分组',f.name);if(name!==null)act(()=>renameFavoriteFolder(f.id,name),'分组已重命名')}}>重命名</Button><Button size="s" variant="outlined" onClick={()=>{if(window.confirm('删除分组？其中的收藏将移到未分组，不会删除收藏。'))act(()=>deleteFavoriteFolder(f.id),'分组已删除，收藏已回到未分组')}}>删除分组</Button></div></div>)}
         </>:<>
           <div style={actions}><small>{visible.length} 条收藏</small><Button size="s" variant="outlined" onClick={()=>{if(bulk)resetSelection();else setBulk(true)}}>{bulk?'退出多选':'批量移动'}</Button>{bulk&&<Button size="s" variant="outlined" onClick={()=>setSelected(chosen.length===visible.length?[]:visible.map(x=>x.messageId))}>{chosen.length===visible.length?'取消全选':'全选'}</Button>}</div>
-          {bulk&&<div style={actions}><small>已选 {chosen.length} 条</small><select aria-label="批量移动目标" style={field} value={destination} onChange={e=>setDestination(e.target.value)}><option value="">选择目标分组</option><option value="__ungrouped">未分组</option>{sessionFolders.filter(f=>f.id!==selectedGroup).map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select><Button size="s" disabled={!chosen.length||!destination} onClick={()=>act(()=>{moveFavorites(selectedSession,chosen,destination==='__ungrouped'?null:destination);resetSelection()},'已移动收藏')}>移动</Button></div>}
+          {bulk&&<div style={actions}><small>已选 {chosen.length} 条</small><select aria-label="批量移动目标" style={field} value={destination} onChange={e=>setDestination(e.target.value)}><option value="">选择目标分组</option><option value="__ungrouped">未分组</option>{sessionFolders.filter(f=>f.id!==selectedGroup).map(f=><option key={f.id} value={f.id}>{f.name}</option>)}</select><Button size="s" disabled={!chosen.length||!destination} onClick={()=>act(async()=>{await moveFavorites(selectedSession,chosen,destination==='__ungrouped'?null:destination);resetSelection()},'已移动收藏')}>移动</Button></div>}
           {!visible.length&&<p>这个分组还没有收藏。</p>}
         </>}
       </>}

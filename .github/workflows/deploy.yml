@@ -2,6 +2,8 @@ name: Build and deploy WHITE Inter
 on:
   push:
     branches: [main, inter-v3.3.1-thinking]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
@@ -68,6 +70,7 @@ jobs:
           name: WHITE-Inter-dist
           path: base/dist
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
         with:
           path: base/dist
   deploy:
