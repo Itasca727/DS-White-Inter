@@ -23,7 +23,7 @@ class Handler(SimpleHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith('/barrier/'):
             with self.server.mutex:
-                b=self.server.barriers.setdefault(self.path,threading.Barrier(2,timeout=6))
+                b=self.server.barriers.setdefault(self.path.split('?')[0],threading.Barrier(2,timeout=6))
             try: b.wait(); self.send_response(200)
             except threading.BrokenBarrierError: self.send_response(504)
             self.end_headers();return
@@ -64,7 +64,7 @@ async def hook_barrier(p,token,key):
     # Both pages take a real storage snapshot before either is allowed to commit.
     # Sync XHR runs on independent page renderer threads, only in baseline test.
     await p.evaluate('''([token,key])=>{const old=Storage.prototype.getItem;let used=false;
-      Storage.prototype.getItem=function(k){const v=old.call(this,k);if(k===key&&!used){used=true;const x=new XMLHttpRequest();x.open('GET','/barrier/'+token,false);x.send();if(x.status!==200)throw Error('barrier timeout')}return v}}''',[token,key])
+      Storage.prototype.getItem=function(k){const v=old.call(this,k);if(k===key&&!used){used=true;const x=new XMLHttpRequest();x.open('GET','/barrier/'+token+'?'+crypto.randomUUID(),false);x.send();if(x.status!==200)throw Error('barrier timeout')}return v}}''',[token,key])
 async def baseline_race(browser,base):
     for case in ['items','folders']:
         ctx=await browser.new_context();a,b=await pair(ctx,base,'baseline')
@@ -94,7 +94,7 @@ async def suite(browser,base,name):
         finally: await gate.evaluate('window.release()')
         assert await asyncio.gather(*tasks)==[True,True]
         await gate.close()
-        assert {x['messageId'] for x in (await state(a))['items']}=={'A','B'}
+        assert {x['messageId'] for x in (await state(a))['items']}=={'A','B'}, (await raw(a),await raw(b))
         await b.wait_for_function('f.useFavorites.getState().items.length===2')
     await check('two real queued writers; storage event refresh',concurrent)
     async def groups():
@@ -129,7 +129,7 @@ async def suite(browser,base,name):
     async def failures():
         async def fail(key):
             await a.evaluate('''key=>{window.originalSet=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k===key)throw new DOMException('injected','QuotaExceededError');return window.originalSet.call(this,k,v)}}''',key)
-        async def restore(): await a.evaluate('Storage.prototype.setItem=window.originalSet')
+        async def restore(): await a.evaluate('()=>{Storage.prototype.setItem=window.originalSet}')
         before=await raw(a);store=await a.evaluate('f.useFavorites.getState()')
         await fail(GROUP)
         try: await rejected(call(a,'createFavoriteFolder','s','t','fail'),'injected')
@@ -164,9 +164,28 @@ async def suite(browser,base,name):
         await a.evaluate('(k)=>localStorage.setItem(k,"broken")',KEY);before=await raw(a)
         await rejected(toggle(b,'no'));assert await raw(a)==before
         await a.evaluate('localStorage.clear()');await a.evaluate('Object.defineProperty(navigator,"locks",{configurable:true,value:undefined})')
-        await rejected(toggle(a,'no'),'不支持安全的收藏写入');assert await raw(a)==[None,None]
+        await rejected(call(a,'exportFavorites'),'不支持安全的收藏写入');await rejected(toggle(a,'no'),'不支持安全的收藏写入');assert await raw(a)==[None,None]
     await check('legacy storage, strict malformed data, unsupported Web Locks fails closed',compatibility)
     await ctx.close()
+
+async def embedded(browser,base):
+    ctx=await browser.new_context()
+    a,b=await pair(ctx,base,'fixed')
+    await toggle(a,'standalone')
+    async def frame(p):
+        await p.evaluate("()=>{const f=document.createElement('iframe');f.src='embedded.html';document.body.append(f)}")
+        f=p.frames[-1]
+        await f.wait_for_function('!!window.f')
+        return f
+    left,right=await asyncio.gather(frame(a),frame(b))
+    for i in range(20):
+        await asyncio.gather(toggle(left,'a'+str(i)),toggle(right,'b'+str(i)))
+    expected={prefix+str(i) for prefix in 'ab' for i in range(20)}
+    for f in (left,right):
+        assert {item['messageId'] for item in (await state(f))['items']}==expected
+    assert [item['messageId'] for item in (await state(a))['items']]==['standalone']
+    await ctx.close()
+    print('PASS namespaced iframe pairs: 40 writes, standalone unchanged')
 
 async def run(args,out,base):
     async with async_playwright() as pw:
@@ -175,6 +194,7 @@ async def run(args,out,base):
         try:
             if args.baseline: await baseline_race(browser,base)
             await suite(browser,base,'fixed')
+            await embedded(browser,base)
         finally: await browser.close()
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('--source',type=Path,default=HERE.parent/'patch/apply.py');ap.add_argument('--chromium',default=os.environ.get('CHROMIUM'));ap.add_argument('--baseline',type=Path);args=ap.parse_args()
@@ -182,6 +202,10 @@ def main():
         out=Path(d)
         if args.baseline: build(args.baseline,out,'baseline')
         build(args.source,out,'fixed')
+        # Apply the same prefix as InternalBeyond-White/build.py.
+        source=out/'fixed.js'
+        (out/'embedded.js').write_text(source.read_text().replace('white:inter:','ibw1-white:inter:'))
+        (out/'embedded.html').write_text((out/'fixed.html').read_text().replace('fixed.js','embedded.js'))
         server=Server(('127.0.0.1',0),functools.partial(Handler,directory=d));threading.Thread(target=server.serve_forever,daemon=True).start()
         try: asyncio.run(run(args,out,f'http://127.0.0.1:{server.server_port}'))
         finally: server.shutdown()

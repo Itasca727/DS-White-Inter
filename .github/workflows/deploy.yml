@@ -1,20 +1,22 @@
 name: Build and deploy WHITE Inter
 on:
   push:
+    branches: [main, inter-v3.3.1-thinking]
+  pull_request:
     branches: [main]
   workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
-  group: white-inter-pages
+  group: white-inter-pages-${{ github.ref }}
   cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Checkout pinned WHITE upstream
         uses: actions/checkout@v4
         with:
@@ -29,12 +31,22 @@ jobs:
           ref: 2300d2bdc8709511bac98b0e8853db78780b2617
           path: min-source
           persist-credentials: false
+      - name: Checkout pinned WHITE feature update
+        uses: actions/checkout@v4
+        with:
+          repository: christinemal721-spec/DS-WHITE
+          ref: 158a9b0593844641337d8dc9f0628cb0e6a3fe1a
+          path: upstream
+          persist-credentials: false
       - name: Install icon rasterizer
         run: python -m pip install cairosvg
       - name: Apply Min and Inter overlays
         run: |
           python patch/apply_min.py min-source/.github/workflows/deploy.yml base
           python patch/apply.py base
+          python patch/upstream.py base upstream
+      - name: Apply pinned dependency updates
+        run: git -C base apply ../dependencies.patch
       - uses: pnpm/action-setup@v4
         with:
           version: 10
@@ -46,13 +58,11 @@ jobs:
           cache-dependency-path: base/pnpm-lock.yaml
       - name: Test compression invariants
         run: node --experimental-strip-types --test tests/inter-core.test.mjs
-      - name: Test Min context accounting
-        working-directory: base
-        run: node --experimental-strip-types --test tests/min-v3-context.test.mjs
-      - name: Install and build
+      - name: Test Inter and upstream, typecheck and build
         working-directory: base
         run: |
           pnpm install --frozen-lockfile
+          node --experimental-strip-types --test tests/*.test.mjs
           pnpm type
           pnpm build
       - uses: actions/upload-artifact@v4
@@ -60,9 +70,14 @@ jobs:
           name: WHITE-Inter-dist
           path: base/dist
       - uses: actions/upload-pages-artifact@v3
+        if: github.ref == 'refs/heads/main'
         with:
           path: base/dist
   deploy:
+    permissions:
+      pages: write
+      id-token: write
+    if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     environment:

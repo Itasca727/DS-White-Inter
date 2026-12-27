@@ -11,6 +11,7 @@ export const verifyReduction = (before: number, after: number) => {
 }
 export const verifyRequest = (before: number, after: number, limit: number) => {
   if (!Number.isFinite(before) || !Number.isFinite(after) || after >= before) throw new Error(`下一次请求未实际缩小：${before} → ${after}（预估 tokens）`)
+  if (after < 0 || !(limit > 0)) throw new Error('无效的请求长度或触发线')
   if (after >= limit) throw new Error(`压缩后仍超过安全触发线：${after} / ${limit}（预估 tokens）`)
 }
 export const parseEvents = (raw: string, length: number): { round: number; event: string }[] => {
