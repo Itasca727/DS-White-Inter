@@ -43,6 +43,8 @@ jobs:
           python patch/apply_min.py min-source/.github/workflows/deploy.yml base
           python patch/apply.py base
           python patch/upstream.py base upstream
+      - name: Apply pinned dependency updates
+        run: git -C base apply ../dependencies.patch
       - uses: pnpm/action-setup@v4
         with:
           version: 10
