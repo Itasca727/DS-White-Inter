@@ -5,8 +5,6 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  pages: write
-  id-token: write
 concurrency:
   group: white-inter-pages-${{ github.ref }}
   cancel-in-progress: true
@@ -15,6 +13,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Checkout pinned WHITE upstream
         uses: actions/checkout@v4
         with:
@@ -69,6 +69,9 @@ jobs:
         with:
           path: base/dist
   deploy:
+    permissions:
+      pages: write
+      id-token: write
     if: github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
