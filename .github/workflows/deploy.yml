@@ -13,6 +13,7 @@ concurrency:
 jobs:
   build:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
@@ -56,6 +57,14 @@ jobs:
           node-version: 22
           cache: pnpm
           cache-dependency-path: base/pnpm-lock.yaml
+      - name: Install Playwright and Chromium
+        timeout-minutes: 6
+        run: |
+          python -m pip install playwright==1.66.1
+          python -m playwright install --with-deps chromium
+      - name: Test generated favorites across tabs and frames
+        timeout-minutes: 3
+        run: python tests/favorites.py --source base/src/services/favorites.ts
       - name: Test compression invariants
         run: node --experimental-strip-types --test tests/inter-core.test.mjs
       - name: Test Inter and upstream, typecheck and build
