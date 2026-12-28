@@ -88,11 +88,20 @@ async def suite(browser,base,name):
         gate=await ctx.new_page();await gate.goto(base+'/'+name+'.html');await gate.wait_for_function('!!window.f')
         await gate.evaluate('''lock=>{window.held=false;void navigator.locks.request(lock,()=>new Promise(r=>{window.release=r;window.held=true}))}''',LOCK)
         await gate.wait_for_function('window.held')
+        async def wait_for_writers():
+            while True:
+                count=await gate.evaluate('async lock=>(await navigator.locks.query()).pending.filter(x=>x.name===lock && x.mode==="exclusive").length',LOCK)
+                if count>=2: return
+                await asyncio.sleep(0.02)
         tasks=[asyncio.create_task(toggle(a,'A')),asyncio.create_task(toggle(b,'B'))]
         try:
-            await gate.wait_for_function('async lock=>(await navigator.locks.query()).pending.filter(x=>x.name===lock).length>=2',arg=LOCK,timeout=5000)
-        finally: await gate.evaluate('window.release()')
-        assert await asyncio.gather(*tasks)==[True,True]
+            # Await the actual count. A pending JavaScript Promise is itself truthy.
+            await asyncio.wait_for(wait_for_writers(),timeout=5)
+            assert not any(task.done() for task in tasks), 'writer bypassed the held lock'
+        finally:
+            await gate.evaluate('window.release()')
+            results=await asyncio.gather(*tasks,return_exceptions=True)
+        assert results==[True,True],results
         await gate.close()
         assert {x['messageId'] for x in (await state(a))['items']}=={'A','B'}, (await raw(a),await raw(b))
         await b.wait_for_function('f.useFavorites.getState().items.length===2')
