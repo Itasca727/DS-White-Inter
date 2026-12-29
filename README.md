@@ -7,7 +7,7 @@
 - 在聊天输入框旁点击思考按钮。开关沿用原来的全局设置，手机上第三方模型会显示开或关。百炼 deepseek-v4.1-flash-1017 关闭时明确发送 `enable_thinking: false`。
 - 设置 → 数据管理 → 思考参数可为当前来源、地址和模型选择兼容格式。未知协议默认不传参数。自定义模型请按服务商文档选择格式。可恢复自动识别。
 - OpenRouter 会读取公开模型目录中的能力信息。已知强制思考或非思考模型不会发送开关参数。若关闭后接口仍返回思考片段，页面会提示，不会自动重发。隐藏思考文本不能证明已停止推理或计费。
-- 测试可运行 `node tests/thinking.cjs base/dist`，与升级测试共用 Playwright 环境。仅使用本地模拟接口。
+- 测试可运行 `node tests/thinking.cjs base/dist`，与升级测试共用 Node 版 Playwright 环境。仅使用本地模拟接口。
 
 ## 使用新版
 
@@ -24,20 +24,37 @@
 
 ## 构建与回归检查
 
-按照 .github/workflows/deploy.yml 检出三个固定来源。使用 Python 3、CairoSVG、Node.js 22 和 pnpm 10。仓库根目录执行以下命令。
+从本仓库根目录开始，确认下列子目录尚不存在。用 Bash 执行，需 Git、Python 3.10+、Node.js 22.14+ 和 pnpm 10。覆盖脚本会修改 `base/`，重复构建请从干净的固定提交重新开始。以下命令与 [GitHub Actions](.github/workflows/deploy.yml) 的源码构建顺序一致。
 
-```sh
+```bash
+set -euo pipefail
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install cairosvg
+checkout_pin() {
+  git clone --no-checkout "https://github.com/$1.git" "$2"
+  git -C "$2" checkout --detach "$3"
+}
+checkout_pin christinemal721-spec/DS-WHITE base 953d2ff0b7e1d3e0c0bee0a6ab1a1937da081ac0
+checkout_pin Itasca727/DS-White-Min min-source 2300d2bdc8709511bac98b0e8853db78780b2617
+checkout_pin christinemal721-spec/DS-WHITE upstream 158a9b0593844641337d8dc9f0628cb0e6a3fe1a
 python patch/apply_min.py min-source/.github/workflows/deploy.yml base
 python patch/apply.py base
 python patch/upstream.py base upstream
+git -C base apply ../dependencies.patch
+python -m pip install playwright==1.66.1
+python -m playwright install --with-deps chromium
+python tests/favorites.py --source base/src/services/favorites.ts
 node --experimental-strip-types --test tests/inter-core.test.mjs
-cd base
-pnpm install --frozen-lockfile
-node --experimental-strip-types --test tests/*.test.mjs
-pnpm type
-pnpm build
+(
+  cd base
+  pnpm install --frozen-lockfile
+  node --experimental-strip-types --test tests/*.test.mjs
+  pnpm type
+  pnpm build
+)
 ```
 
-第三个脚本会核对压缩、预估、原文导出和收藏相关模块。升级测试分支只构建和测试，main 通过后才能发布 Pages。
+`dependencies.patch` 同时更新生成项目的依赖声明与锁文件，只应用一次。收藏测试使用 Python Playwright，打开真实 Chromium 标签页和框架，检查 Web Locks 写入排队、跨页同步、并发导入和失败回滚。已有兼容 Chromium 时可跳过浏览器安装，在运行测试前设置 `export CHROMIUM=/实际路径/chromium`。 构建输出位于 `base/dist/`。请勿把依赖检出目录、虚拟环境或构建产物一起提交。
 
-另有本地浏览器回归测试。先在执行第三个脚本前构建一次并另存旧版 dist，再构建新版。在装有 Playwright 和 Chromium 的环境里，从仓库根目录运行 `node tests/upgrade.cjs 旧版dist路径 新版dist路径`。可用 CHROMIUM_PATH 指定浏览器可执行文件。测试使用临时浏览器、合成数据和模拟接口，不使用真实密钥。
+可选的升级和思考开关回归另需 Node 版 `playwright`。要得到旧版，请在独立目录完成前两个覆盖脚本，应用同一依赖补丁并构建，保留其 dist。再按上文完整构建新版。从本仓库根目录执行 `node tests/upgrade.cjs 旧版dist路径 base/dist` 和 `node tests/thinking.cjs base/dist`。这两个脚本通过 `CHROMIUM_PATH` 指定浏览器，使用临时数据和模拟接口。
