@@ -48,6 +48,10 @@ jobs:
           python patch/upstream.py base upstream
       - name: Apply pinned dependency updates
         run: git -C base apply ../dependencies.patch
+      - name: Stage archive regression against the generated sources
+        run: |
+          test ! -e base/tests/browser-archive.test.mjs
+          cp tests/generated/browser-archive.test.mjs base/tests/browser-archive.test.mjs
       - uses: pnpm/action-setup@v4
         with:
           version: 10
