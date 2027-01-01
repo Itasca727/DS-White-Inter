@@ -40,12 +40,18 @@ checkout_pin Itasca727/DS-White-Min min-source 2300d2bdc8709511bac98b0e8853db787
 checkout_pin christinemal721-spec/DS-WHITE upstream 158a9b0593844641337d8dc9f0628cb0e6a3fe1a
 python patch/apply_min.py min-source/.github/workflows/deploy.yml base
 python patch/apply.py base
+cp -a base baseline
 python patch/upstream.py base upstream
 git -C base apply ../dependencies.patch
+git -C baseline apply ../dependencies.patch
 test ! -e base/tests/browser-archive.test.mjs
 cp tests/generated/browser-archive.test.mjs base/tests/browser-archive.test.mjs
 python -m pip install playwright==1.66.1
-python -m playwright install --with-deps chromium
+export NODE_PATH="$(mktemp -d)/node_modules"
+npm install --prefix "$(dirname "$NODE_PATH")" --ignore-scripts --no-save playwright@1.66.1
+python -m playwright install --with-deps --no-shell chromium
+export CHROMIUM="$(node -p "require('playwright').chromium.executablePath()")"
+export CHROMIUM_PATH="$CHROMIUM"
 python tests/favorites.py --source base/src/services/favorites.ts
 node --experimental-strip-types --test tests/inter-core.test.mjs
 (
@@ -55,10 +61,13 @@ node --experimental-strip-types --test tests/inter-core.test.mjs
   pnpm type
   pnpm build
 )
+(cd baseline && pnpm install --offline --frozen-lockfile && pnpm build)
+node tests/thinking.cjs base/dist
+node tests/upgrade.cjs baseline/dist base/dist
 ```
 
-`dependencies.patch` 同时更新生成项目的依赖声明与锁文件，只应用一次。收藏测试使用 Python Playwright，打开真实 Chromium 标签页和框架，检查 Web Locks 写入排队、跨页同步、并发导入和失败回滚。已有兼容 Chromium 时可跳过浏览器安装，在运行测试前设置 `export CHROMIUM=/实际路径/chromium`。 构建输出位于 `base/dist/`。请勿把依赖检出目录、虚拟环境或构建产物一起提交。
+`dependencies.patch` 同时更新生成项目的依赖声明与锁文件，每个目录各应用一次。收藏测试使用 Python Playwright，打开真实 Chromium 标签页和框架，检查 Web Locks 写入排队、跨页同步、并发导入和失败回滚。已有兼容 Chromium 时可跳过浏览器安装，在运行测试前设置 `export CHROMIUM=/实际路径/chromium`。 构建输出位于 `base/dist/`。请勿把依赖检出目录、虚拟环境或构建产物一起提交。
 
-可选的升级和思考开关回归另需 Node 版 `playwright`。要得到旧版，请在独立目录完成前两个覆盖脚本，应用同一依赖补丁并构建，保留其 dist。再按上文完整构建新版。从本仓库根目录执行 `node tests/upgrade.cjs 旧版dist路径 base/dist` 和 `node tests/thinking.cjs base/dist`。这两个脚本通过 `CHROMIUM_PATH` 指定浏览器，使用临时数据和模拟接口。
+思考开关和升级测试是发布前的必跑项。3.2.1 样本在应用上游功能补丁前独立复制，两次构建共享 pnpm 依赖缓存，分别生成 dist。两个 Node 测试使用模拟接口并禁用 Service Worker，与收藏测试共用 Chromium。使用已有浏览器时请将 CHROMIUM 和 CHROMIUM_PATH 都设为其可执行文件路径。只发布 base/dist。
 
 ZIP 回归用例取自 [DS-WHITE dd54d65](https://github.com/Itasca727/DS-WHITE/commit/dd54d65b37bae7f6661f6682d81a83319f5a34d0) 的测试思路。固定的功能提交没有这份测试，构建在覆盖脚本完成后将用例复制到 `base/tests/`，随已有测试一起运行。它使用生成源码中的 ZIP 读写器和图片识别模块，核对中文会话、附件路径和 PNG 原始字节。可在 `base/` 下单独执行 `node --experimental-strip-types --test tests/browser-archive.test.mjs`。
