@@ -106,6 +106,9 @@ jobs:
           grep -Fq 'inter-v3.2.1' baseline/dist/sw.js
           grep -Fq 'inter-v3.3.1-favorites' base/dist/sw.js
           node tests/upgrade.cjs baseline/dist base/dist
+      - name: Test live PWA migration and a cold offline restart
+        timeout-minutes: 3
+        run: node tests/pwa-upgrade.cjs baseline/dist base/dist
       - uses: actions/upload-artifact@v4
         with:
           name: WHITE-Inter-dist

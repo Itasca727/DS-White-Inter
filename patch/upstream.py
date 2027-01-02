@@ -81,6 +81,12 @@ def integrate(root, upstream):
               'src/services/chat/context.ts', 'src/services/chat/reply.ts')}
     subprocess.run(['git', 'apply', '--whitespace=error', str(HERE / 'thinking.patch')],
                    cwd=root, check=True)
+    # CacheStorage.match without a name can return a sibling Pages app's entry.
+    worker = root / 'public/sw.js'
+    source = worker.read_text()
+    if source.count('caches.match(request)') != 1:
+        raise RuntimeError('Review Inter worker cache lookup before publishing')
+    worker.write_text(source.replace('caches.match(request)', 'caches.match(request, { cacheName: CACHE })'))
     for p, data in {**original, **frozen}.items():
         if (root / p).read_bytes() != data:
             raise RuntimeError(f'Protected module changed: {p}')
